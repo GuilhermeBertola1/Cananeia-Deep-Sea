@@ -13,10 +13,11 @@
 // fazendo. Mesma semente = mesmo resultado, sempre: é isso que deixa comparar
 // uma mudança com a outra.
 //
-// Uso: sim [capitães] [minutos] [semente] [arquivo.csv] [npcs]
-//   sim                     -> 8 capitães, 60 min, semente 1337, sim.csv, 8 NPCs
-//   sim 4 240 42 a.csv 16   -> 4 capitães, 4 horas, semente 42, 16 NPCs
-//   sim 8 60 1337 b.csv 0   -> sem NPC nenhum (igual ao passo 1)
+// Uso: sim [capitães] [minutos] [semente] [arquivo.csv] [npcs do porto] [npcs por vila]
+//   sim                       -> 8 capitães, 60 min, semente 1337, sim.csv, 8 NPCs no porto, 6 por vila
+//   sim 4 240 42 a.csv 16     -> 4 capitães, 4 horas, semente 42, 16 NPCs no porto
+//   sim 8 60 1337 b.csv 0 0   -> sem NPC nenhum (igual ao passo 1)
+// Os capitães pescam perto do porto: só as vilas a até 300 células dele ganham NPCs.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,7 +49,7 @@ typedef struct {
 static captain_t caps[HUMAN_SLOTS];
 static int n_caps = 8;
 static int by_slot[MAX_PLAYERS]; // slot -> capitão (-1 = não é capitão)
-static const char *STRATEGY[NPC_STRATEGIES] = {"porto", "cardume", "estoque", "vila"};
+static const char *STRATEGY[NPC_STRATEGIES] = {"casa", "cardume", "estoque", "vila"};
 static unsigned errors;
 static uint32_t tick; // nosso relógio: o jogo não usa o relógio de verdade
 
@@ -183,7 +184,7 @@ static void csv_header(FILE *f) {
     fprintf(f, "minuto,online,dinheiro,porao,vendidos,ganho,cardumes,predadores,vilas,regioes_pescadas,chunks");
     for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",porto_%s", SPECIES[sp].name);
     for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",media_%s", SPECIES[sp].name);
-    fprintf(f, ",npcs,npc_dinheiro,npc_viagens,npc_mortes,npc_reboques");
+    fprintf(f, ",npcs,npcs_vila,npc_dinheiro,npc_viagens,npc_mortes,npc_reboques,npc_foram_embora");
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",usando_%s", STRATEGY[i]);
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",melhor_%s", STRATEGY[i]);
     fprintf(f, "\n");
@@ -195,7 +196,8 @@ static void csv_row(FILE *f, int minute, const game_stats_t *s) {
             s->earned / 100.0, s->schools, s->predators, s->villages, s->stock_regions, s->chunks);
     for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",%.2f", s->price_port[sp] / 100.0);
     for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",%.2f", s->price_avg[sp] / 100.0);
-    fprintf(f, ",%d,%.2f,%u,%u,%u", s->npcs, s->npc_money / 100.0, s->npc_trips, s->npc_deaths, s->npc_tows);
+    fprintf(f, ",%d,%d,%.2f,%u,%u,%u,%u", s->npcs, s->npcs_village, s->npc_money / 100.0, s->npc_trips, s->npc_deaths,
+            s->npc_tows, s->npc_left);
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",%d", s->npc_using[i]);
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",%d", s->npc_best[i]);
     fprintf(f, "\n");
@@ -207,6 +209,7 @@ int main(int argc, char **argv) {
     uint32_t seed = argc > 3 ? (uint32_t)strtoul(argv[3], NULL, 10) : 1337;
     const char *path = argc > 4 ? argv[4] : "sim.csv";
     int n_npcs = argc > 5 ? atoi(argv[5]) : 8;
+    int per_village = argc > 6 ? atoi(argv[6]) : 6;
     if (n_caps < 0) n_caps = 0;
     if (n_caps > HUMAN_SLOTS) n_caps = HUMAN_SLOTS;
     if (minutes < 1) minutes = 1;
@@ -220,8 +223,10 @@ int main(int argc, char **argv) {
     for (int i = 0; i < MAX_PLAYERS; i++) by_slot[i] = -1;
     for (int i = 0; i < n_caps; i++) join(i);
     n_npcs = game_add_npcs(n_npcs);
+    game_village_npcs(per_village);
 
-    printf("%d capitães e %d NPCs, %d min de jogo, semente %u -> %s\n", n_caps, n_npcs, minutes, seed, path);
+    printf("%d capitães, %d NPCs no porto e %d por vila, %d min de jogo, semente %u -> %s\n", n_caps, n_npcs,
+           per_village, minutes, seed, path);
     csv_header(f);
     clock_t start = clock();
     uint32_t end = (uint32_t)minutes * 60 * TICK_HZ;
@@ -245,9 +250,9 @@ int main(int argc, char **argv) {
     game_stats(&s);
     printf("\nFim: %d/%d capitães jogando, %u peixes vendidos por $%.2f, %u erros\n", s.online, n_caps, s.sold,
            s.earned / 100.0, errors);
-    if (n_npcs) {
-        printf("NPCs: $%.2f no total, %u viagens, %u mortes, %u reboques. Acham melhor:", s.npc_money / 100.0,
-               s.npc_trips, s.npc_deaths, s.npc_tows);
+    if (s.npcs) {
+        printf("NPCs: %d no mar (%d de vila), $%.2f no total, %u viagens, %u mortes, %u reboques. Acham melhor:",
+               s.npcs, s.npcs_village, s.npc_money / 100.0, s.npc_trips, s.npc_deaths, s.npc_tows);
         for (int i = 0; i < NPC_STRATEGIES; i++) printf(" %s %d", STRATEGY[i], s.npc_best[i]);
         printf("\n");
     }

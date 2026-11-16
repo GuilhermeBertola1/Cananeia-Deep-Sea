@@ -39,8 +39,8 @@ S_CATALOG :: 0x8B
 S_WAYPOINTS :: 0x8C
 
 // Estratégia da viagem de um pescador NPC (o byte "estratégia" do S_PLAYER),
-// na ordem do enum NPC_NEAR_PORT... do game.h.
-NPC_STRATEGY_NAMES := [4]string{"perto do porto", "caça cardume", "estoque cheio", "vende na vila"}
+// na ordem do enum NPC_NEAR_HOME... do game.h. "Casa" é o porto ou a vila do NPC.
+NPC_STRATEGY_NAMES := [4]string{"perto de casa", "caça cardume", "estoque cheio", "vende na vila"}
 
 WAYPOINT_COUNT :: 8
 

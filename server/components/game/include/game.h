@@ -11,7 +11,7 @@
 // Os 8 primeiros slots são de gente (o transporte só usa esses); o resto é
 // dos pescadores NPC, que são barcos de verdade, mas sem conexão.
 #define HUMAN_SLOTS 8
-#define MAX_PLAYERS 24
+#define MAX_PLAYERS 72 // 8 pessoas + até 64 NPCs (os do porto e 6 por vila perto de gente)
 #define NPC_MAX (MAX_PLAYERS - HUMAN_SLOTS)
 #define TICK_HZ 10
 #define VIEW_RADIUS 50
@@ -28,11 +28,13 @@ void game_receive(int slot, const uint8_t *data, size_t len);
 void game_tick(void);           // chamar TICK_HZ vezes por segundo
 void game_save_all(void);
 int game_online(void);          // quantas pessoas estão jogando agora (para o /status)
-int game_add_npcs(int n);       // põe até n pescadores NPC no mar; devolve quantos entraram
+int game_add_npcs(int n);       // põe até n pescadores NPC no porto; devolve quantos entraram
+void game_village_npcs(int n);  // quantos NPCs moram em cada vila perto de gente (0 = nenhum, o padrão)
 size_t game_chunks(void);       // quantos chunks do mapa estão na memória (para o /status)
 
 // Estratégias dos pescadores NPC: os "braços" do cérebro (brain.h).
-enum { NPC_NEAR_PORT = 0, NPC_SCHOOL, NPC_FULL_STOCK, NPC_VILLAGE, NPC_STRATEGIES };
+// "Casa" é o porto ou a vila onde o NPC mora.
+enum { NPC_NEAR_HOME = 0, NPC_SCHOOL, NPC_FULL_STOCK, NPC_VILLAGE, NPC_STRATEGIES };
 
 // Retrato do mundo para a simulação sem rede (server/host/sim.c) e, mais
 // tarde, para os agentes. Só lê: não muda nada no jogo.
@@ -52,6 +54,8 @@ typedef struct {
     uint32_t price_avg[FISH_COUNT];  // média de todos os balcões, em centavos
     // Pescadores NPC
     int npcs;
+    int npcs_village;                // quantos deles moram numa vila (o resto mora no porto)
+    uint32_t npc_left;               // NPCs de vila que foram embora (ninguém por perto)
     uint64_t npc_money;              // dinheiro somado, em centavos
     uint32_t npc_trips, npc_deaths;  // viagens terminadas (venderam) e mortes
     uint32_t npc_tows;               // vezes que encalharam e foram rebocados

@@ -260,10 +260,10 @@ A tabela está em `server/components/game/weapon.c` e, para a mira, em `client/s
 
 ### Pescadores NPC
 
-- São barcos de verdade, com os mesmos ids dos jogadores: 0 a 7 são de gente, 8 a 23 são dos NPCs (`MAX_PLAYERS` 24). Chegam ao cliente pelo `S_PLAYER` com o tipo 1 e aparecem nos "outros barcos" do `S_STATE`, como qualquer um. O cliente desenha o NPC de outra cor, com `~` antes do nome, e mostra a estratégia quando ele está a até 12 células.
-- O servidor de teste põe 6 (`cananeia-host pasta porta npcs` muda). O ESP32 não põe nenhum.
+- São barcos de verdade, com os mesmos ids dos jogadores: 0 a 7 são de gente, 8 a 71 são dos NPCs (`MAX_PLAYERS` 72). Chegam ao cliente pelo `S_PLAYER` com o tipo 1 e aparecem nos "outros barcos" do `S_STATE`, como qualquer um. O cliente desenha o NPC de outra cor, com `~` antes do nome, e mostra a estratégia quando ele está a até 12 células.
+- Cada NPC mora numa "casa": o porto ou uma vila. O servidor de teste põe 6 no porto e 6 em cada vila que está a até 300 células de alguém (`cananeia-host pasta porta npcs_porto npcs_vila` muda). Os de vila nascem no cais dela, um por segundo, e vão embora quando ninguém está a até 500 células da vila nem do barco; o id fica livre e pode voltar com outro NPC, que chega com um `S_PLAYER` novo. O ESP32 não põe nenhum.
 - Pescam, vendem, consertam, batem na costa, tomam mordida e morrem como todo mundo. Não atiram, não recolhem bag nem coroa, não entram no ranking e não fazem nascer cardume nem tubarão em volta deles. Afundado, um NPC deixa a bag com o porão (sem coroa).
-- Cada um escolhe a estratégia da viagem com um bandido multibraço (`brain.c`): perto do porto, caçar cardume, região de estoque cheio ou ir vender na vila que paga mais. A recompensa é o lucro da viagem por minuto. A estratégia vai no `S_PLAYER` (0 perto do porto, 1 caçar cardume, 2 estoque cheio, 3 vender na vila), reenviado para todos no começo de cada viagem.
+- Cada um escolhe a estratégia da viagem com um bandido multibraço (`brain.c`): perto do porto, caçar cardume, região de estoque cheio ou ir vender na vila que paga mais. A recompensa é o lucro da viagem por minuto. Perto de casa, estoque cheio e vila sorteiam a área de pesca em volta da casa. A estratégia vai no `S_PLAYER` (0 perto de casa, 1 caçar cardume, 2 estoque cheio, 3 vender na vila), reenviado para todos no começo de cada viagem.
 
 ### Marcas do minimapa (`S_MARKS`)
 

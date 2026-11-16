@@ -353,7 +353,7 @@ typedef struct {
 typedef enum { NPC_GOING = 0, NPC_FISHING, NPC_RETURNING } npc_phase_t;
 
 typedef struct {
-    brain_t brain;          // brain.current = estratégia da viagem (NPC_NEAR_PORT...)
+    brain_t brain;          // brain.current = estratégia da viagem (NPC_NEAR_HOME...)
     uint8_t phase;          // npc_phase_t
     uint8_t replans;        // quantas vezes recalculou o caminho nesta perna
     uint8_t still;          // ticks sem sair do lugar
@@ -365,6 +365,8 @@ typedef struct {
     uint32_t fish_start;    // tick em que começou a pescar
     uint32_t next_turn;     // pescando andando: quando muda de rumo
     uint32_t money_start;   // dinheiro no começo da viagem
+    int32_t home_x, home_y; // cais de casa: o do porto ou o de uma vila
+    uint8_t villager;       // 1 = mora numa vila (vai embora quando ninguém está perto)
     path_t path;
 } npc_t;
 
@@ -397,7 +399,8 @@ static struct {
     weather_t weather;
     profile_t npc_profiles[NPC_MAX]; // perfis dos NPCs: só na memória, nunca salvos
     npc_t npcs[NPC_MAX];             // o cérebro e o plano de cada NPC (slot HUMAN_SLOTS + i)
-    uint32_t npc_trips, npc_deaths, npc_tows;
+    uint32_t npc_trips, npc_deaths, npc_tows, npc_left;
+    int npc_per_village; // game_village_npcs
     uint32_t sold;   // peixes vendidos desde o game_init (para a simulação)
     uint64_t earned; // e quanto pagaram, em centavos
 } g;
@@ -2774,7 +2777,7 @@ static void place_armory(void) {
 #define NPC_FISH_TIME (5 * 60 * TICK_HZ) // ou depois de 5 min pescando,
 #define NPC_HURT_PCT 40                  // ou com menos de 40% da vida, ou se um bicho o caça
 #define NPC_AREA_R 12        // pesca andando a até 12 células do centro da área
-#define NPC_NEAR_MIN 20      // "perto do porto": área entre 20 e 50 células do porto
+#define NPC_NEAR_MIN 20      // "perto de casa": área entre 20 e 50 células do cais de casa
 #define NPC_NEAR_MAX 50
 #define NPC_FAR_MIN 60       // "estoque cheio" e "vila": entre 60 e 150
 #define NPC_FAR_MAX 150
@@ -2785,11 +2788,19 @@ static void place_armory(void) {
 #define NPC_MAX_REPLANS 6    // depois disso, tenta um rumo qualquer por uns instantes
 #define NPC_GOING_TIME (3 * 60 * TICK_HZ)  // 3 min sem chegar na área: pesca onde está
 #define NPC_TRIP_TIME (20 * 60 * TICK_HZ)  // 20 min de viagem: chama o reboque
-#define NPC_TOW_CENTS 5000                 // o reboque até o porto custa $50
+#define NPC_TOW_CENTS 5000                 // o reboque até em casa custa $50
+#define NPC_VILLAGE_LIVE 300  // vila a até 300 células de alguém: os NPCs dela vão para o mar
+#define NPC_VILLAGE_LEAVE 500 // ninguém a até 500 da vila nem do barco: o NPC vai embora
 
 static const char *NPC_NAMES[NPC_MAX] = {
     "Seu Ze", "Dona Cida", "Tonho", "Biu", "Neca", "Dito", "Juca", "Lia",
     "Mane", "Tiao", "Rosa", "Quinzinho", "Nhanha", "Bento", "Firmino", "Didi",
+    "Ditinho", "Zefa", "Nego", "Cotinha", "Lalau", "Mariazinha", "Chico", "Joca",
+    "Toninho", "Bastiao", "Cleide", "Vadinho", "Naninha", "Zezinho", "Lurdes", "Pedrao",
+    "Dorinha", "Zeca", "Ritinha", "Valdo", "Fia", "Tuca", "Nino", "Dona Lu",
+    "Seu Bia", "Cacau", "Jaco", "Nena", "Duda", "Lico", "Tata", "Beto",
+    "Cissa", "Jonas", "Maneco", "Dete", "Zuza", "Lalo", "Preta", "Nilo",
+    "Tunico", "Geraldo", "Nonato", "Cema", "Quita", "Totonho", "Zilda", "Bira",
 };
 
 static npc_t *npc_of(int slot) { return &g.npcs[slot - HUMAN_SLOTS]; }
@@ -2869,12 +2880,30 @@ static int npc_go(player_t *p, npc_t *n, uint8_t phase, int tx, int ty) {
     return npc_plan(p, n, tx, ty);
 }
 
-// Volta para vender. Se não tem caminho até o balcão escolhido, tenta o porto.
+// O balcão de casa (0 = porto, 1 + v = vila v). -1 se a vila de casa saiu da
+// lista de vilas descobertas (a lista recomeça quando enche) e ainda não voltou.
+static int npc_home_shop(const npc_t *n) {
+    for (int id = 0; id < market_count(); id++) {
+        int x, y;
+        market_pos(id, &x, &y);
+        if (x == n->home_x && y == n->home_y) return id;
+    }
+    return -1;
+}
+
+// Volta para vender. Se não tem caminho até o balcão escolhido, tenta o de
+// casa e, por último, o porto.
 static void npc_go_sell(player_t *p, npc_t *n) {
     n->shop = npc_pick_shop(p, n);
     int x, y;
     market_pos(n->shop, &x, &y);
-    if (npc_go(p, n, NPC_RETURNING, x, y) || n->shop == 0) return;
+    if (npc_go(p, n, NPC_RETURNING, x, y)) return;
+    int home = npc_home_shop(n);
+    if (home > 0 && home != n->shop) {
+        n->shop = home;
+        if (npc_go(p, n, NPC_RETURNING, n->home_x, n->home_y)) return;
+    }
+    if (n->shop == 0) return;
     n->shop = 0;
     npc_go(p, n, NPC_RETURNING, DOCK_X, DOCK_Y);
 }
@@ -2956,24 +2985,27 @@ static void npc_start_trip(int slot) {
     writer_t w = writer(out, sizeof out);
     write_player_info(&w, slot);
     send_all(&w);
+    // Centro de onde sorteia as áreas: o porto (ele é uma baía, o cais fica na
+    // beira) ou o cais da vila.
+    int cx0 = n->villager ? n->home_x : PORT_X, cy0 = n->villager ? n->home_y : PORT_Y;
     int x = p->x, y = p->y, ok = 0;
     if (strategy == NPC_SCHOOL) {
         n->school = npc_nearest_school(p);
         if (n->school >= 0) x = g.schools[n->school].x, y = g.schools[n->school].y, ok = 1;
     } else if (strategy == NPC_FULL_STOCK || strategy == NPC_VILLAGE) {
-        // Das 12 áreas sorteadas longe do porto, a de mais peixe.
+        // Das 12 áreas sorteadas longe de casa, a de mais peixe.
         int best = -1;
         for (int i = 0; i < 12; i++) {
             int cx, cy;
-            if (!water_in_ring(PORT_X, PORT_Y, NPC_FAR_MIN, NPC_FAR_MAX, &cx, &cy)) continue;
+            if (!water_in_ring(cx0, cy0, NPC_FAR_MIN, NPC_FAR_MAX, &cx, &cy)) continue;
             int st = stock_get(cx, cy);
             if (st > best) best = st, x = cx, y = cy, ok = 1;
         }
     }
-    // "Perto do porto", ou não achou nada melhor. Área sem caminho: sorteia outra.
-    if (!ok) water_in_ring(PORT_X, PORT_Y, NPC_NEAR_MIN, NPC_NEAR_MAX, &x, &y);
+    // "Perto de casa", ou não achou nada melhor. Área sem caminho: sorteia outra.
+    if (!ok) water_in_ring(cx0, cy0, NPC_NEAR_MIN, NPC_NEAR_MAX, &x, &y);
     for (int tries = 0; !npc_go(p, n, NPC_GOING, x, y) && tries < 3; tries++)
-        water_in_ring(PORT_X, PORT_Y, NPC_NEAR_MIN, NPC_NEAR_MAX, &x, &y);
+        water_in_ring(cx0, cy0, NPC_NEAR_MIN, NPC_NEAR_MAX, &x, &y);
     n->area_x = x, n->area_y = y;
 }
 
@@ -2988,17 +3020,34 @@ static void npc_end_trip(int slot) {
     npc_start_trip(slot);
 }
 
+// Põe o barco na água em volta do cais de casa (o porto usa o find_spawn de sempre).
+static void npc_place_home(player_t *p, const npc_t *n) {
+    if (!n->villager) {
+        find_spawn(p);
+        return;
+    }
+    int x = n->home_x, y = n->home_y;
+    water_in_ring(n->home_x, n->home_y, 2, 6, &x, &y);
+    p->x = x, p->y = y;
+}
+
+// Afundou: o jogo já pôs o barco no porto; quem mora numa vila volta para ela.
 static void npc_died(int slot) {
     g.npc_deaths++;
+    if (npc_of(slot)->villager) npc_place_home(&g.players[slot], npc_of(slot));
     npc_end_trip(slot);
 }
 
-// Hora de voltar? Porão cheio, pescou demais, barco machucado ou um bicho caçando.
+// Hora de voltar? Porão cheio, pescou demais, barco machucado (e com dinheiro
+// para o conserto) ou um bicho caçando.
 static int npc_should_return(int slot, const npc_t *n) {
     const player_t *p = &g.players[slot];
     if (hold_count(p) * 100 >= p->capacity * NPC_FULL_PCT) return 1;
     if (n->phase == NPC_FISHING && g.tick - n->fish_start > NPC_FISH_TIME) return 1;
-    if (hp(p) * 100 < hp_max(p) * NPC_HURT_PCT) return 1;
+    // Machucado só volta se der para pagar o conserto. Sem dinheiro, voltar não
+    // adianta (vende nada, não conserta e sai de novo): pesca devagar até encher.
+    int missing = hp_max(p) - hp(p);
+    if (hp(p) * 100 < hp_max(p) * NPC_HURT_PCT && prof(p)->money >= (uint32_t)missing * REPAIR_CENTS_PER_HP) return 1;
     for (int i = 0; i < MAX_PREDATORS; i++)
         if (g.predators[i].alive && g.predators[i].target == slot) return 1;
     return g.boss.kind && g.boss.target == slot;
@@ -3016,18 +3065,24 @@ static int npc_school(player_t *p, npc_t *n) {
 }
 
 // Reboque: o NPC encalhou num canto que as regras não resolvem (acontece, o
-// leme tem inércia e algumas costas são enroscadas). Vai para o cais do porto
+// leme tem inércia e algumas costas são enroscadas). Vai para o cais de casa
 // com o porão como está e paga o reboque, que entra na recompensa como
 // prejuízo: a estratégia que o levou para lá fica com a média mais baixa.
 static void npc_tow(int slot) {
     player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
     profile_t *pr = prof(p);
     pr->money = pr->money > NPC_TOW_CENTS ? pr->money - NPC_TOW_CENTS : 0;
     p->vel = 0, p->move_budget = 0;
-    p->x = DOCK_X, p->y = DOCK_Y; // deixa no cais: no próximo tick ele vende e a viagem acaba
+    p->x = n->home_x, p->y = n->home_y; // deixa no cais: no próximo tick ele vende e a viagem acaba
     g.npc_tows++;
-    npc_t *n = npc_of(slot);
-    n->phase = NPC_RETURNING, n->shop = 0, n->path.len = 0;
+    n->path.len = 0;
+    int home = npc_home_shop(n);
+    if (home < 0) { // a vila de casa não está na lista agora: fica com o porão e sai de novo
+        npc_end_trip(slot);
+        return;
+    }
+    n->phase = NPC_RETURNING, n->shop = home;
 }
 
 static void npc_think(int slot) {
@@ -3091,6 +3146,10 @@ static void npc_think(int slot) {
         if (n->school < 0) npc_wander(p, n);
         break;
     case NPC_RETURNING: {
+        if (n->shop >= market_count()) { // a lista de vilas recomeçou: escolhe de novo
+            npc_go_sell(p, n);
+            break;
+        }
         int x, y;
         market_pos(n->shop, &x, &y);
         npc_follow(p, n, x, y);
@@ -3099,9 +3158,11 @@ static void npc_think(int slot) {
     }
 }
 
-int game_add_npcs(int count) {
-    int added = 0;
-    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS && added < count; slot++) {
+// Põe um NPC novo no mar, morando no cais (home_x, home_y). Devolve o slot,
+// ou -1 se não tem slot livre. Começa do zero: perfil novo e cérebro sem
+// nenhuma média (cada slot com um sorteio diferente).
+static int npc_spawn(int home_x, int home_y, int villager) {
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
         player_t *p = &g.players[slot];
         if (p->state != SLOT_FREE) continue;
         int i = slot - HUMAN_SLOTS;
@@ -3115,15 +3176,65 @@ int game_add_npcs(int count) {
         pr->equipped[EQUIP_TOOL] = 1;
         *p = (player_t){.state = SLOT_PLAYING, .ai = 1, .profile = i, .color = (uint8_t)rnd_below(6)};
         update_stats(p);
-        find_spawn(p);
         npc_t *n = npc_of(slot);
-        *n = (npc_t){.school = -1};
-        brain_init(&n->brain, NPC_STRATEGIES, g.seed ^ (uint32_t)(slot * 0x9E3779B9u));
+        *n = (npc_t){.school = -1, .home_x = home_x, .home_y = home_y, .villager = (uint8_t)villager};
+        npc_place_home(p, n);
+        brain_init(&n->brain, NPC_STRATEGIES, g.seed ^ (uint32_t)(slot * 0x9E3779B9u) ^ g.tick);
         npc_start_trip(slot); // já apresenta o NPC para quem está jogando
-        added++;
+        return slot;
     }
+    return -1;
+}
+
+// O NPC sai do jogo (o porão e o dinheiro vão junto). O slot fica livre para
+// outro NPC, que chega com um S_PLAYER novo.
+static void npc_remove(int slot) {
+    g.boss.dmg[slot] = 0;
+    g.ghost_dmg[slot] = 0;
+    g.players[slot].state = SLOT_FREE;
+    g.npc_left++;
+}
+
+// Tem alguém (gente) a até `r` células de (x, y)?
+static int human_within(int x, int y, int r) {
+    for (int i = 0; i < HUMAN_SLOTS; i++) {
+        const player_t *h = &g.players[i];
+        if (is_human(h) && cheb(h->x - x, h->y - y) <= r) return 1;
+    }
+    return 0;
+}
+
+// Uma vez por segundo: NPCs de vila vão embora quando não tem ninguém por
+// perto, e cada vila perto de alguém ganha um morador por segundo até ter
+// g.npc_per_village. Assim os slots ficam onde tem gente para ver.
+static void npc_villages(void) {
+    if (g.npc_per_village <= 0) return;
+    int count[MAX_VILLAGES] = {0};
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        const player_t *p = &g.players[slot];
+        const npc_t *n = npc_of(slot);
+        if (p->state != SLOT_PLAYING || !n->villager) continue;
+        if (!human_within(n->home_x, n->home_y, NPC_VILLAGE_LEAVE) && !human_within(p->x, p->y, NPC_VILLAGE_LEAVE)) {
+            npc_remove(slot);
+            continue;
+        }
+        int v = npc_home_shop(n) - 1;
+        if (v >= 0) count[v]++;
+    }
+    for (int v = 0; v < g.village_count; v++) {
+        const village_t *vi = &g.villages[v];
+        if (count[v] >= g.npc_per_village || !human_within(vi->x, vi->y, NPC_VILLAGE_LIVE)) continue;
+        if (npc_spawn(vi->x, vi->y, 1) < 0) return; // sem slot livre
+    }
+}
+
+int game_add_npcs(int count) {
+    int added = 0;
+    while (added < count && npc_spawn(DOCK_X, DOCK_Y, 0) >= 0) added++;
     return added;
 }
+
+void game_village_npcs(int n) { g.npc_per_village = clamp_int(n, 0, NPC_MAX); }
 
 // --- API --------------------------------------------------------------------
 
@@ -3247,6 +3358,7 @@ void game_stats(game_stats_t *out) {
         if (p->ai) {
             const npc_t *n = npc_of(i);
             out->npcs++;
+            out->npcs_village += n->villager;
             out->npc_money += prof(p)->money;
             out->npc_using[n->brain.current]++;
             out->npc_best[brain_best(&n->brain)]++;
@@ -3259,6 +3371,7 @@ void game_stats(game_stats_t *out) {
     out->npc_trips = g.npc_trips;
     out->npc_deaths = g.npc_deaths;
     out->npc_tows = g.npc_tows;
+    out->npc_left = g.npc_left;
     out->sold = g.sold;
     out->earned = g.earned;
     for (int i = 0; i < MAX_SCHOOLS; i++) out->schools += g.schools[i].alive;
@@ -3301,6 +3414,7 @@ void game_tick(void) {
     if (g.tick % TICK_HZ == 0) {
         for (int i = 0; i < MAX_PLAYERS; i++) // vilas e sereias perto de cada barco
             if (g.players[i].state == SLOT_PLAYING) struct_resolve_near(g.players[i].x, g.players[i].y);
+        npc_villages();
         market_decay();
         send_prices(-1);
         send_marks(-1);

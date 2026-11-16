@@ -2,9 +2,10 @@
 // com um servidor HTTP + WebSocket mínimo no lugar do esp_http_server.
 // Serve o cliente web compilado e o jogo em ws://localhost:8080/ws.
 //
-// Uso: cananeia-host [pasta-do-cliente] [porta] [pescadores NPC]
-//   cananeia-host client\build\web 8080       -> 6 pescadores NPC
-//   cananeia-host client\build\web 8080 0     -> sem NPC
+// Uso: cananeia-host [pasta-do-cliente] [porta] [NPCs do porto] [NPCs por vila]
+//   cananeia-host client\build\web 8080       -> 6 no porto e 6 em cada vila perto de alguém
+//   cananeia-host client\build\web 8080 6 0   -> só os 6 do porto
+//   cananeia-host client\build\web 8080 0 0   -> sem NPC
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,13 +170,17 @@ static void http_reply(sock_t fd, const char *status, const char *type, const vo
 }
 
 static void serve_status(sock_t fd) {
-    char body[256];
+    char body[384];
+    game_stats_t gs;
+    game_stats(&gs);
     int n = snprintf(body, sizeof body,
                      "{\"version\":\"pc\",\"uptime_s\":%llu,\"players\":%d,\"joins\":%u"
-                     ",\"tick_avg_us\":%llu,\"tick_max_us\":%llu,\"late_ticks\":%u,\"chunks\":%zu}",
+                     ",\"tick_avg_us\":%llu,\"tick_max_us\":%llu,\"late_ticks\":%u,\"chunks\":%zu"
+                     ",\"npcs\":%d,\"npcs_vila\":%d,\"npcs_foram_embora\":%u}",
                      (unsigned long long)((now_ms() - stats.started_ms) / 1000), game_online(), stats.joins,
                      (unsigned long long)(stats.ticks ? stats.tick_sum_us / stats.ticks : 0),
-                     (unsigned long long)stats.tick_max_us, stats.late_ticks, game_chunks());
+                     (unsigned long long)stats.tick_max_us, stats.late_ticks, game_chunks(), gs.npcs, gs.npcs_village,
+                     gs.npc_left);
     http_reply(fd, "200 OK", "application/json", body, (size_t)n);
 }
 
@@ -292,6 +297,7 @@ int main(int argc, char **argv) {
     if (argc > 1) www = argv[1];
     int port = argc > 2 ? atoi(argv[2]) : 8080;
     int npcs = argc > 3 ? atoi(argv[3]) : 6;
+    int per_village = argc > 4 ? atoi(argv[4]) : 6;
 #ifdef _WIN32
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -302,7 +308,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < MAX_PLAYERS; i++) slot_client[i] = -1;
 
     game_init(1337, (uint32_t)time(NULL), game_send);
-    printf("%d pescadores NPC no mar\n", game_add_npcs(npcs));
+    printf("%d pescadores NPC no porto e %d em cada vila perto de alguém\n", game_add_npcs(npcs), per_village);
+    game_village_npcs(per_village);
 
     sock_t srv = socket(AF_INET, SOCK_STREAM, 0);
     int yes = 1;
