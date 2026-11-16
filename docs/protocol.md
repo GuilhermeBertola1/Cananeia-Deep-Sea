@@ -43,7 +43,7 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | `0x81` | `S_WELCOME` | ao entrar | `u8` seu id, `u32` semente do mapa, `u32` largura, `u32` altura, `u8` ticks por segundo, `u8` n, n × (`u16` rx, `u16` ry, `u32` checksum) das regiões de teste |
 | `0x82` | `S_ERROR` | entrada recusada | `u8` código: 1 nome inválido, 2 nome já online, 3 servidor lotado, 4 versão diferente, 5 senha inválida (tamanho ou caractere), 6 senha errada |
 | `0x83` | `S_STATE` | todo tick (10/s) | ver abaixo |
-| `0x84` | `S_PLAYER` | quando alguém entra | `u8` id, `u8` cor, `nome` |
+| `0x84` | `S_PLAYER` | quando alguém entra, e a cada viagem nova de um NPC | `u8` id, `u8` cor, `u8` tipo (0 gente, 1 pescador NPC), `u8` estratégia da viagem (só NPC, ver "Pescadores NPC"), `nome` |
 | `0x85` | `S_EVENT` | pesca, venda... | `u8` tipo, `u8` espécie, `u16` quantidade, `u32` valor |
 | `0x86` | `S_RANK` | a cada 5 s e após vendas | `u8` n, n × (`u32` dinheiro, `u8` online, `nome`) |
 | `0x87` | `S_MARKS` | a cada 1 s e quando um saque cai ou some | `u8` n, n × (`u16` x, `u16` y, `u8` tipo, `u8` extra) — pontos do minimapa |
@@ -260,10 +260,10 @@ A tabela está em `server/components/game/weapon.c` e, para a mira, em `client/s
 
 ### Pescadores NPC
 
-- São barcos de verdade, com os mesmos ids dos jogadores: 0 a 7 são de gente, 8 a 23 são dos NPCs (`MAX_PLAYERS` 24). Chegam ao cliente pelo `S_PLAYER` e aparecem nos "outros barcos" do `S_STATE`, como qualquer um. O protocolo não muda: o número do protocolo continua o mesmo.
+- São barcos de verdade, com os mesmos ids dos jogadores: 0 a 7 são de gente, 8 a 23 são dos NPCs (`MAX_PLAYERS` 24). Chegam ao cliente pelo `S_PLAYER` com o tipo 1 e aparecem nos "outros barcos" do `S_STATE`, como qualquer um. O cliente desenha o NPC de outra cor, com `~` antes do nome, e mostra a estratégia quando ele está a até 12 células.
 - O servidor de teste põe 6 (`cananeia-host pasta porta npcs` muda). O ESP32 não põe nenhum.
 - Pescam, vendem, consertam, batem na costa, tomam mordida e morrem como todo mundo. Não atiram, não recolhem bag nem coroa, não entram no ranking e não fazem nascer cardume nem tubarão em volta deles. Afundado, um NPC deixa a bag com o porão (sem coroa).
-- Cada um escolhe a estratégia da viagem com um bandido multibraço (`brain.c`): perto do porto, caçar cardume, região de estoque cheio ou ir vender na vila que paga mais. A recompensa é o lucro da viagem por minuto.
+- Cada um escolhe a estratégia da viagem com um bandido multibraço (`brain.c`): perto do porto, caçar cardume, região de estoque cheio ou ir vender na vila que paga mais. A recompensa é o lucro da viagem por minuto. A estratégia vai no `S_PLAYER` (0 perto do porto, 1 caçar cardume, 2 estoque cheio, 3 vender na vila), reenviado para todos no começo de cada viagem.
 
 ### Marcas do minimapa (`S_MARKS`)
 

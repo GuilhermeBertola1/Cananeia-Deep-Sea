@@ -4,6 +4,7 @@ package game
 // barcos, efeitos e céu. Tudo é caractere ASCII com a fonte padrão da raylib,
 // sem nenhuma textura externa.
 
+import "core:fmt"
 import "core:math"
 import rl "vendor:raylib"
 
@@ -25,6 +26,7 @@ COLOR_VILLAGE :: rl.Color{150, 230, 140, 255}
 COLOR_ARMORY :: rl.Color{255, 130, 90, 255}
 COLOR_PEDDLER :: rl.Color{120, 220, 255, 255}
 COLOR_SHARK :: rl.Color{190, 200, 214, 255}
+COLOR_NPC :: rl.Color{205, 185, 145, 255} // barco de madeira: pescador NPC
 COLOR_GHOST :: rl.Color{150, 255, 190, 255}
 COLOR_MEGALODON :: rl.Color{140, 170, 200, 255}
 COLOR_KRAKEN :: rl.Color{220, 100, 170, 255}
@@ -363,16 +365,33 @@ draw_boat :: proc(v: View, x, y: i32, hull, sail: int, color: rl.Color) {
 	draw_shape(v, x, y - 1, SAIL_SHAPES[clamp(sail, 0, BOAT_LEVELS - 1)], color)
 }
 
+// Até onde (em células) aparece a estratégia em cima de um NPC.
+NPC_LABEL_RANGE :: 12
+
+// Cor de um barco: os NPCs têm todos a mesma, para não confundir com gente.
+boat_color :: proc(p: Player_Info) -> rl.Color {
+	return COLOR_NPC if p.npc else PLAYER_COLORS[p.color % len(PLAYER_COLORS)]
+}
+
 @(private = "file")
 draw_boats :: proc(v: View) {
 	for b in s.boats[:s.boat_count] {
 		p := s.players[b.id]
-		color := PLAYER_COLORS[p.color % len(PLAYER_COLORS)]
+		color := boat_color(p)
 		hull, sail := int(b.look >> 4), int(b.look & 0xF)
 		draw_boat(v, b.x, b.y, hull, sail, color)
 		label_y := b.y - 1
 		if sail > 0 do label_y -= 1
-		draw_label(v, b.x, label_y, p.name, rl.WHITE)
+		if p.npc {
+			// NPC: "~ nome" na cor dele e, de perto, a estratégia da viagem.
+			draw_label(v, b.x, label_y, fmt.tprintf("~ %s", p.name), COLOR_NPC)
+			dx, dy := b.x - s.x, b.y - s.y
+			if dx * dx + dy * dy <= NPC_LABEL_RANGE * NPC_LABEL_RANGE && int(p.strategy) < len(NPC_STRATEGY_NAMES) {
+				draw_label(v, b.x, label_y - 1, NPC_STRATEGY_NAMES[p.strategy], COLOR_QUIET)
+			}
+		} else {
+			draw_label(v, b.x, label_y, p.name, rl.WHITE)
+		}
 		// Barrinha de vida embaixo do barco, só quando já levou dano.
 		if b.hp_pct < 100 do draw_hp_bar(v, b.x, b.y, b.hp_pct)
 	}

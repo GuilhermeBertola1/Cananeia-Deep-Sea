@@ -770,11 +770,18 @@ static void send_event(int slot, uint8_t kind, uint8_t species, uint16_t count, 
     send_w(slot, &w);
 }
 
+static npc_t *npc_of(int slot);
+
+// Quem é o barco `id`. Para um NPC vai junto a estratégia da viagem atual,
+// e ele é reapresentado a cada viagem nova (npc_start_trip).
 static void write_player_info(writer_t *w, int id) {
+    const player_t *p = &g.players[id];
     put_u8(w, S_PLAYER);
     put_u8(w, (uint8_t)id);
-    put_u8(w, g.players[id].color);
-    put_name(w, prof(&g.players[id])->name);
+    put_u8(w, p->color);
+    put_u8(w, p->ai ? 1 : 0);
+    put_u8(w, p->ai ? (uint8_t)npc_of(id)->brain.current : 0);
+    put_name(w, prof(p)->name);
 }
 
 // Preços do balcão mais perto do barco. Cada um recebe os seus.
@@ -2945,6 +2952,10 @@ static void npc_start_trip(int slot) {
     n->trip_start = g.tick;
     n->money_start = prof(p)->money;
     n->school = -1;
+    // Conta para todo mundo a estratégia nova (o cliente mostra perto do barco).
+    writer_t w = writer(out, sizeof out);
+    write_player_info(&w, slot);
+    send_all(&w);
     int x = p->x, y = p->y, ok = 0;
     if (strategy == NPC_SCHOOL) {
         n->school = npc_nearest_school(p);
@@ -3108,11 +3119,7 @@ int game_add_npcs(int count) {
         npc_t *n = npc_of(slot);
         *n = (npc_t){.school = -1};
         brain_init(&n->brain, NPC_STRATEGIES, g.seed ^ (uint32_t)(slot * 0x9E3779B9u));
-        npc_start_trip(slot);
-        // Apresenta o NPC para quem já está jogando.
-        writer_t w = writer(out, sizeof out);
-        write_player_info(&w, slot);
-        send_all(&w);
+        npc_start_trip(slot); // já apresenta o NPC para quem está jogando
         added++;
     }
     return added;

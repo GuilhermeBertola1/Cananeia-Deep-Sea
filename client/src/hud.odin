@@ -134,7 +134,9 @@ draw_map_at :: proc(v: ^Map_View, sx, sy, size: f32) {
 		if v == &s.bigmap do text(fmt.tprintf("%d", i + 1), x + f32(w[0]) * k + 5, y + f32(w[1]) * k - 6, 10, color)
 	}
 	for b in s.boats[:s.boat_count] {
-		dot(x, y, k, b.x, b.y, max(2, 1.5 * k), PLAYER_COLORS[s.players[b.id].color % len(PLAYER_COLORS)])
+		p := s.players[b.id]
+		// NPC é um ponto menor, para gente se destacar no minimapa.
+		dot(x, y, k, b.x, b.y, max(1.5 if p.npc else 2, 1.5 * k), boat_color(p))
 	}
 	if int(rl.GetTime() * 3) % 2 == 0 do dot(x, y, k, s.x, s.y, max(2, 2 * k), rl.WHITE)
 }

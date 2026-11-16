@@ -33,6 +33,8 @@ Player_Info :: struct {
 	name_buf: [NAME_MAX_LEN]u8,
 	name:     string,
 	color:    u8,
+	npc:      bool, // pescador NPC do servidor (não é gente)
+	strategy: u8,   // só NPC: índice em NPC_STRATEGY_NAMES
 }
 
 Boat :: struct {
@@ -734,9 +736,13 @@ on_net_message :: proc(data: []u8) {
 	case S_PLAYER:
 		id := read_u8(&r)
 		color := read_u8(&r)
+		npc := read_u8(&r)
+		strategy := read_u8(&r)
 		if !r.ok || id >= MAX_PLAYERS do return
 		p := &s.players[id]
 		p.color = color
+		p.npc = npc != 0
+		p.strategy = strategy
 		p.name = read_name(&r, p.name_buf[:])
 
 	case S_EVENT:
