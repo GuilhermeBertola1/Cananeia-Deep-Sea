@@ -13,11 +13,12 @@
 // fazendo. Mesma semente = mesmo resultado, sempre: é isso que deixa comparar
 // uma mudança com a outra.
 //
-// Uso: sim [capitães] [minutos] [semente] [arquivo.csv] [npcs do porto] [npcs por vila] [favores]
+// Uso: sim [capitães] [minutos] [semente] [arquivo.csv] [npcs do porto] [npcs por vila] [favores] [procura]
 //   sim                       -> 8 capitães, 60 min, semente 1337, sim.csv, 8 NPCs no porto, 6 por vila
 //   sim 4 240 42 a.csv 16     -> 4 capitães, 4 horas, semente 42, 16 NPCs no porto
 //   sim 8 60 1337 b.csv 0 0   -> sem NPC nenhum (igual ao passo 1)
 //   sim 8 240 1337 c.csv 8 6 1 -> e os capitães pedem entregas no quadro de favores
+//   sim 8 240 1337 d.csv 8 6 0 0 -> procura dos balcões por sorteio, como na v1.2 (1 = adaptativa, o padrão)
 // Os capitães pescam perto do porto: só as vilas a até 300 células dele ganham NPCs.
 #include <stdint.h>
 #include <stdio.h>
@@ -197,7 +198,9 @@ static void csv_header(FILE *f) {
     fprintf(f, ",npcs,npcs_vila,npc_dinheiro,npc_viagens,npc_mortes,npc_reboques,npc_foram_embora");
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",usando_%s", STRATEGY[i]);
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",melhor_%s", STRATEGY[i]);
-    fprintf(f, "\n");
+    for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",procura_porto_%s", SPECIES[sp].name);
+    for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",procura_min_%s,procura_max_%s", SPECIES[sp].name, SPECIES[sp].name);
+    fprintf(f, ",diferenca_vizinhos,diferenca_longe\n");
 }
 
 // Dinheiro em reais com 2 casas, para abrir direto numa planilha.
@@ -210,7 +213,9 @@ static void csv_row(FILE *f, int minute, const game_stats_t *s) {
             s->npc_tows, s->npc_left);
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",%d", s->npc_using[i]);
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",%d", s->npc_best[i]);
-    fprintf(f, "\n");
+    for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",%d", s->demand_port[sp]);
+    for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",%d,%d", s->demand_min[sp], s->demand_max[sp]);
+    fprintf(f, ",%.1f,%.1f\n", s->demand_gap_near / 10.0, s->demand_gap_far / 10.0);
 }
 
 int main(int argc, char **argv) {
@@ -221,6 +226,7 @@ int main(int argc, char **argv) {
     int n_npcs = argc > 5 ? atoi(argv[5]) : 8;
     int per_village = argc > 6 ? atoi(argv[6]) : 6;
     favors = argc > 7 ? atoi(argv[7]) : 0;
+    int adaptive = argc > 8 ? atoi(argv[8]) : 1;
     if (n_caps < 0) n_caps = 0;
     if (n_caps > HUMAN_SLOTS) n_caps = HUMAN_SLOTS;
     if (minutes < 1) minutes = 1;
@@ -235,6 +241,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < n_caps; i++) join(i);
     n_npcs = game_add_npcs(n_npcs);
     game_village_npcs(per_village);
+    game_adaptive_market(adaptive);
 
     printf("%d capitães, %d NPCs no porto e %d por vila, %d min de jogo, semente %u -> %s\n", n_caps, n_npcs,
            per_village, minutes, seed, path);

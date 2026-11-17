@@ -164,6 +164,24 @@ static const uint32_t COMBINE_PRICE[RARITY_COUNT] = {0, 8000, 25000, 60000};
 #define DEMAND_DRIFT 5                     // a cada troca, anda até +-5%
 #define DEMAND_DRIFT_MAX 15                // e nunca se afasta mais que 15% do inicial
 #define DEMAND_DRIFT_EVERY (600 * TICK_HZ) // 10 min
+// Procura adaptativa (v1.3): a cada 10 min, cada balcão compara o que recebeu
+// de cada espécie com o que o mar todo vendeu dela. Recebeu bem mais que a sua
+// parte: a procura cai; bem menos: sobe ("está faltando tainha aqui"). Espécie
+// que ninguém traz em lugar nenhum sobe em todos. Sem vendas, volta devagar
+// para a procura inicial. Desligada, vale a deriva por sorteio da v1.2.
+#define DEMAND_ADAPT_MAX 30   // nunca se afasta mais que 30% do inicial
+#define DEMAND_ADAPT_MIN_FISH 20 // com menos peixe vendido ali na janela, não tira conclusão
+#define DEMAND_ADAPT_BIG 5    // passo quando a diferença é grande (2x ou metade)
+#define DEMAND_ADAPT_SMALL 2  // passo quando é pequena (25% a mais ou a menos)
+#define DEMAND_ADAPT_NOISE 1  // +-1% de sorteio, para dois balcões iguais não andarem juntos
+// Regiões econômicas: depois de ajustar, o "gosto" aprendido (a distância da
+// procura até a inicial) escorre entre balcões vizinhos, como a pressão: a menos
+// de DIFFUSE_RANGE, troca DEMAND_DIFFUSE_PCT da diferença, menos quanto mais longe.
+// Vizinhos ficam parecidos, regiões longe continuam diferentes. A inicial (o
+// bioma) não escorre: só o que foi aprendido.
+#ifndef DEMAND_DIFFUSE_PCT // o sim pode trocar: -DDEMAND_DIFFUSE_PCT=0
+#define DEMAND_DIFFUSE_PCT 10
+#endif
 // Difusão: a cada 5 s, cada par de balcões a menos de 512 células troca 1% da
 // diferença de pressão, menos quanto mais longe.
 #define DIFFUSE_EVERY (5 * TICK_HZ)
@@ -310,6 +328,7 @@ typedef struct {
     uint32_t pressure[FISH_COUNT]; // milésimos de peixe vendidos ali, caindo com o tempo
     uint8_t demand[FISH_COUNT];    // procura agora, em %
     uint8_t base[FISH_COUNT];      // procura inicial: a deriva fica perto dela
+    uint32_t recent[FISH_COUNT];   // peixes comprados desde a última troca de procura
 } market_t;
 
 typedef struct {
@@ -418,6 +437,7 @@ static struct {
     npc_t npcs[NPC_MAX];             // o cérebro e o plano de cada NPC (slot HUMAN_SLOTS + i)
     uint32_t npc_trips, npc_deaths, npc_tows, npc_left;
     int npc_per_village; // game_village_npcs
+    int fixed_demand;    // game_adaptive_market(0): volta a deriva por sorteio da v1.2
     favor_t favors[FAVOR_MAX];
     int favors_dirty; // mudou algo: manda o S_FAVORS no fim do tick
     uint32_t favors_posted, favors_done, favors_by_npc, favors_expired; // para a simulação
@@ -716,8 +736,11 @@ static int market_near(const player_t *p) {
     return best;
 }
 
-// Vender: a pressão sobe no balcão.
-static void market_sold(market_t *m, int sp, uint32_t count) { m->pressure[sp] += count * 1000; }
+// Vender: a pressão sobe no balcão, e ele lembra quanto recebeu.
+static void market_sold(market_t *m, int sp, uint32_t count) {
+    m->pressure[sp] += count * 1000;
+    m->recent[sp] += count;
+}
 
 // A pressão escorre do balcão mais pressionado para o menos, entre vizinhos.
 // O que sai de um entra no outro, então a soma não muda (só o decaimento tira).
@@ -750,8 +773,76 @@ static void market_drift(void) {
             int d = m->demand[sp] + (int)rnd_below(2 * DEMAND_DRIFT + 1) - DEMAND_DRIFT;
             d = clamp_int(d, m->base[sp] - DEMAND_DRIFT_MAX, m->base[sp] + DEMAND_DRIFT_MAX);
             m->demand[sp] = (uint8_t)clamp_int(d, DEMAND_MIN, DEMAND_MAX);
+            m->recent[sp] = 0; // não usa, mas não deixa acumular
         }
     }
+}
+
+// Regiões econômicas: o desvio da procura (procura - inicial) escorre entre
+// vizinhos. Arredonda o fluxo para o inteiro mais perto, senão diferença pequena
+// nunca andaria.
+static void market_diffuse_demand(void) {
+    int n = market_count();
+    for (int a = 0; a < n; a++) {
+        int ax, ay;
+        market_pos(a, &ax, &ay);
+        for (int b = a + 1; b < n; b++) {
+            int bx, by;
+            market_pos(b, &bx, &by);
+            int d = cheb(ax - bx, ay - by);
+            if (d >= DIFFUSE_RANGE) continue;
+            market_t *ma = market_get(a), *mb = market_get(b);
+            for (int sp = 0; sp < FISH_COUNT; sp++) {
+                int diff = (ma->demand[sp] - ma->base[sp]) - (mb->demand[sp] - mb->base[sp]);
+                int scale = 100 * DIFFUSE_RANGE;
+                int num = diff * DEMAND_DIFFUSE_PCT * (DIFFUSE_RANGE - d);
+                int flow = (num + (num >= 0 ? scale / 2 : -scale / 2)) / scale;
+                if (!flow) continue;
+                ma->demand[sp] = (uint8_t)clamp_int(ma->demand[sp] - flow, DEMAND_MIN, DEMAND_MAX);
+                mb->demand[sp] = (uint8_t)clamp_int(mb->demand[sp] + flow, DEMAND_MIN, DEMAND_MAX);
+            }
+        }
+    }
+}
+
+// Passo da procura adaptativa para uma espécie num balcão. `local` e
+// `local_total`: o que esse balcão recebeu (dela e de todas); `world` e
+// `world_total`: o mesmo no mar todo. Compara as fatias: local/local_total
+// contra world/world_total, sem dividir (multiplicando em cruz, em 64 bits).
+static int demand_step(uint64_t local, uint64_t local_total, uint64_t world, uint64_t world_total) {
+    if (world_total == 0) return 0;      // ninguém vendeu nada: nada a aprender
+    if (world == 0) return DEMAND_ADAPT_SMALL; // ninguém traz essa espécie: falta em todo lugar
+    if (local_total < DEMAND_ADAPT_MIN_FISH) return 0;
+    uint64_t mine = local * world_total, fair = world * local_total; // fatia daqui x fatia do mar
+    if (mine >= 2 * fair) return -DEMAND_ADAPT_BIG;
+    if (4 * mine >= 5 * fair) return -DEMAND_ADAPT_SMALL;
+    if (2 * mine <= fair) return DEMAND_ADAPT_BIG;
+    if (5 * mine <= 4 * fair) return DEMAND_ADAPT_SMALL;
+    return 0;
+}
+
+// A cada 10 min: a procura de cada balcão anda conforme o que ele recebeu
+// (demand_step). Quem não aprendeu nada nessa janela volta 1% para a inicial.
+static void market_adapt(void) {
+    uint64_t world[FISH_COUNT] = {0}, world_total = 0;
+    for (int id = 0; id < market_count(); id++)
+        for (int sp = 0; sp < FISH_COUNT; sp++) world[sp] += market_get(id)->recent[sp];
+    for (int sp = 0; sp < FISH_COUNT; sp++) world_total += world[sp];
+    for (int id = 0; id < market_count(); id++) {
+        market_t *m = market_get(id);
+        uint64_t local_total = 0;
+        for (int sp = 0; sp < FISH_COUNT; sp++) local_total += m->recent[sp];
+        for (int sp = 0; sp < FISH_COUNT; sp++) {
+            int d = m->demand[sp];
+            int step = demand_step(m->recent[sp], local_total, world[sp], world_total);
+            if (step == 0) step = d < m->base[sp] ? 1 : d > m->base[sp] ? -1 : 0;
+            d += step + (int)rnd_below(2 * DEMAND_ADAPT_NOISE + 1) - DEMAND_ADAPT_NOISE;
+            d = clamp_int(d, m->base[sp] - DEMAND_ADAPT_MAX, m->base[sp] + DEMAND_ADAPT_MAX);
+            m->demand[sp] = (uint8_t)clamp_int(d, DEMAND_MIN, DEMAND_MAX);
+            m->recent[sp] = 0;
+        }
+    }
+    market_diffuse_demand();
 }
 
 static void market_decay(void) {
@@ -3272,6 +3363,8 @@ int game_add_npcs(int count) {
 
 void game_village_npcs(int n) { g.npc_per_village = clamp_int(n, 0, NPC_MAX); }
 
+void game_adaptive_market(int on) { g.fixed_demand = !on; }
+
 // --- quadro de favores --------------------------------------------------------
 //
 // Um capitão pede um favor a outro e deixa a recompensa em garantia: o
@@ -3818,7 +3911,33 @@ void game_stats(game_stats_t *out) {
         for (int id = 0; id < n; id++) sum += price_cents(market_get(id), sp);
         out->price_port[sp] = price_cents(&g.port_market, sp);
         out->price_avg[sp] = (uint32_t)(sum / (uint64_t)n);
+        out->demand_port[sp] = g.port_market.demand[sp];
+        int lo = 255, hi = 0;
+        for (int id = 0; id < n; id++) {
+            int d = market_get(id)->demand[sp];
+            if (d < lo) lo = d;
+            if (d > hi) hi = d;
+        }
+        out->demand_min[sp] = (uint8_t)lo, out->demand_max[sp] = (uint8_t)hi;
     }
+    // Diferença média de "gosto" (procura - inicial) entre pares de balcões,
+    // vizinhos (a menos de DIFFUSE_RANGE) e longe. Em décimos de %.
+    uint64_t gap[2] = {0}, pairs[2] = {0};
+    for (int a = 0; a < n; a++) {
+        int ax, ay;
+        market_pos(a, &ax, &ay);
+        for (int b = a + 1; b < n; b++) {
+            int bx, by;
+            market_pos(b, &bx, &by);
+            int far = cheb(ax - bx, ay - by) >= DIFFUSE_RANGE;
+            const market_t *ma = market_get(a), *mb = market_get(b);
+            for (int sp = 0; sp < FISH_COUNT; sp++)
+                gap[far] += (uint64_t)iabs((ma->demand[sp] - ma->base[sp]) - (mb->demand[sp] - mb->base[sp]));
+            pairs[far] += FISH_COUNT;
+        }
+    }
+    out->demand_gap_near = pairs[0] ? (uint32_t)(gap[0] * 10 / pairs[0]) : 0;
+    out->demand_gap_far = pairs[1] ? (uint32_t)(gap[1] * 10 / pairs[1]) : 0;
 }
 
 void game_tick(void) {
@@ -3859,7 +3978,10 @@ void game_tick(void) {
         send_catalogs(); // a contagem até a troca anda
     }
     if (g.tick % DIFFUSE_EVERY == 0) market_diffuse();
-    if (g.tick % DEMAND_DRIFT_EVERY == 0) market_drift();
+    if (g.tick % DEMAND_DRIFT_EVERY == 0) {
+        if (g.fixed_demand) market_drift();
+        else market_adapt();
+    }
     if (g.tick % 50 == 0) send_rank(-1);
     if (g.tick % SAVE_EVERY == 0) game_save_all();
 }

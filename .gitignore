@@ -11,6 +11,7 @@ server/host/test_mapa
 server/host/sim
 server/host/test_brain
 server/host/test_favors
+server/host/test_market
 *.bmp
 *.exe
 *.obj

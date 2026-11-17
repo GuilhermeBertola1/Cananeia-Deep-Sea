@@ -29,6 +29,7 @@ void game_tick(void);           // chamar TICK_HZ vezes por segundo
 void game_save_all(void);
 int game_online(void);          // quantas pessoas estão jogando agora (para o /status)
 int game_add_npcs(int n);       // põe até n pescadores NPC no porto; devolve quantos entraram
+void game_adaptive_market(int on); // procura dos balcões pelo que recebem (1, o padrão) ou por sorteio (0, a v1.2)
 void game_village_npcs(int n);  // quantos NPCs moram em cada vila perto de gente (0 = nenhum, o padrão)
 size_t game_chunks(void);       // quantos chunks do mapa estão na memória (para o /status)
 
@@ -52,6 +53,11 @@ typedef struct {
     size_t chunks;         // chunks do mapa na memória
     uint32_t price_port[FISH_COUNT]; // preço de cada espécie no porto, em centavos
     uint32_t price_avg[FISH_COUNT];  // média de todos os balcões, em centavos
+    uint8_t demand_port[FISH_COUNT]; // procura de cada espécie no porto, em %
+    uint8_t demand_min[FISH_COUNT];  // a menor e a maior procura entre todos os balcões
+    uint8_t demand_max[FISH_COUNT];
+    uint32_t demand_gap_near;        // diferença média de procura aprendida entre balcões vizinhos (décimos de %)
+    uint32_t demand_gap_far;         // e entre balcões longe (a 512 células ou mais)
     // Pescadores NPC
     int npcs;
     int npcs_village;                // quantos deles moram numa vila (o resto mora no porto)
