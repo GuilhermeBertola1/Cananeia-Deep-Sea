@@ -133,6 +133,13 @@ draw_map_at :: proc(v: ^Map_View, sx, sy, size: f32) {
 		dot(x, y, k, w[0], w[1], max(3, 2 * k), color)
 		if v == &s.bigmap do text(fmt.tprintf("%d", i + 1), x + f32(w[0]) * k + 5, y + f32(w[1]) * k - 6, 10, color)
 	}
+	// Favores: o que você aceitou e os pedidos de socorro em aberto, em laranja.
+	for &f in fv.list[:fv.count] {
+		rescue := f.kind == FAVOR_RESCUE && f.state == FAVOR_OPEN && !favor_is_mine(&f)
+		if !rescue && !favor_i_help(&f) do continue
+		fx, fy := favor_target(&f)
+		dot(x, y, k, fx, fy, max(3, 2 * k), COLOR_FAVOR)
+	}
 	for b in s.boats[:s.boat_count] {
 		p := s.players[b.id]
 		// NPC é um ponto menor, para gente se destacar no minimapa.
@@ -281,6 +288,11 @@ draw_hud :: proc() {
 		text(fmt.tprintf("Boss %s (%d:%02d): %d %s", boss_name(s.boss.kind), secs / 60, secs % 60, dist, dir), x, y, 10, boss_color(s.boss.kind))
 		y += 14
 	}
+	// Favor: o que você aceitou (para onde ir) ou o seu pedido (como está).
+	if line, ok := favor_hud_line(); ok {
+		text(line, x, y, 10, COLOR_FAVOR)
+		y += 14
+	}
 
 	map_view_follow(&s.minimap, MINIMAP_CELLS, 2)
 	draw_map_at(&s.minimap, px + (PANEL_W - MINIMAP_SIZE) / 2, y, MINIMAP_SIZE)
@@ -303,13 +315,14 @@ draw_hud :: proc() {
 	text("RANKING", x, y, 20, COLOR_QUIET)
 	y += 24
 	for e, i in s.rank[:s.rank_count] {
-		if y > sh - 54 do break
+		if y > sh - 68 do break
 		color := COLOR_ACCENT if e.name == s.players[s.my_id].name else (COLOR_INK if e.online else COLOR_QUIET)
 		text(fmt.tprintf("%d. %s", i + 1, e.name), x, y, 20, color)
 		m := money_text(e.money)
 		text(m, sw - 14 - text_width(m, 20), y, 20, color)
 		y += 22
 	}
+	text("Q quadro de favores  P pedir um favor", x, sh - 60, 10, COLOR_QUIET)
 	text("B mercenário  C mecânico  E sereia (S, no mar)  F armeiro (A)", x, sh - 46, 10, COLOR_QUIET)
 	text("Clique ou Espaço atira na mira (+)", x, sh - 32, 10, COLOR_QUIET)
 	text("WASD/setas navega  E lojista  U estaleiro  I inventário  Esc fecha", x, sh - 18, 10, COLOR_QUIET)

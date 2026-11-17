@@ -23,7 +23,7 @@ C_COMBINE :: 0x0B
 C_BUY :: 0x0C
 C_DELIVER :: 0x0D
 C_WAYPOINT :: 0x0E
-C_FAVOR_POST :: 0x0F // a tela do quadro de favores vem no passo 4c-2
+C_FAVOR_POST :: 0x0F
 C_FAVOR_TAKE :: 0x10
 C_FAVOR_CANCEL :: 0x11
 
@@ -40,7 +40,7 @@ S_INVENTORY :: 0x89
 S_BOAT :: 0x8A
 S_CATALOG :: 0x8B
 S_WAYPOINTS :: 0x8C
-S_FAVORS :: 0x8D // por enquanto o cliente ignora (passo 4c-2)
+S_FAVORS :: 0x8D
 
 // Estratégia da viagem de um pescador NPC (o byte "estratégia" do S_PLAYER),
 // na ordem do enum NPC_NEAR_HOME... do game.h. "Casa" é o porto ou a vila do NPC.
@@ -103,6 +103,31 @@ EV_CATALOG :: 45
 EV_QUEST_DONE :: 46
 EV_QUEST_WAIT :: 47
 EV_QUEST_MISSING :: 48
+// Favores: `espécie` é o tipo (FAVOR_*), `valor` a recompensa;
+// `quantidade` = 1 quando é com você como ajudante.
+EV_FAVOR_POSTED :: 49
+EV_FAVOR_TAKEN :: 50
+EV_FAVOR_DONE :: 51
+EV_FAVOR_EXPIRED :: 52
+EV_FAVOR_REFUSED :: 53 // aqui `espécie` é o motivo (FAVOR_ERR_*)
+EV_FAVOR_CANCELLED :: 54
+EV_FAVOR_FAILED :: 55
+
+// Quadro de favores (S_FAVORS e C_FAVOR_*).
+FAVOR_DELIVERY :: 1 // entregar peixe no cais de quem pediu
+FAVOR_ESCORT :: 2 // ficar perto de quem pediu por N minutos
+FAVOR_RESCUE :: 3 // parar do lado de um barco avariado até ele voltar com metade da vida
+FAVOR_OPEN :: 1
+FAVOR_TAKEN :: 2
+FAVOR_HELPER_NONE :: 0
+FAVOR_HELPER_PERSON :: 1
+FAVOR_HELPER_NPC :: 2
+FAVOR_ERR_HAS_ONE :: 1
+FAVOR_ERR_MONEY :: 2
+FAVOR_ERR_PLACE :: 3
+FAVOR_ERR_FULL :: 4
+FAVOR_ERR_INVALID :: 5
+FAVOR_ERR_TAKE :: 6
 
 // Lojas do C_BUY: o armeiro, e o mascate da vila v é SHOP_VILLAGE + v.
 SHOP_ARMORY :: 0
@@ -270,5 +295,24 @@ send_deliver :: proc() {
 // Marca o waypoint `index` em (x, y). (0, 0) apaga.
 send_waypoint :: proc(index: u8, x, y: i32) {
 	buf := [6]u8{C_WAYPOINT, index, u8(x), u8(x >> 8), u8(y), u8(y >> 8)}
+	net_send(buf[:])
+}
+
+// Pede um favor. `a` é a espécie (entrega) ou os minutos (escolta). A recompensa sai
+// do seu dinheiro na hora e fica em garantia no servidor.
+send_favor_post :: proc(kind, a, count: u8, reward: u32) {
+	buf := [8]u8{C_FAVOR_POST, kind, a, count, u8(reward), u8(reward >> 8), u8(reward >> 16), u8(reward >> 24)}
+	net_send(buf[:])
+}
+
+// Aceita o favor `index` do quadro.
+send_favor_take :: proc(index: u8) {
+	buf := [2]u8{C_FAVOR_TAKE, index}
+	net_send(buf[:])
+}
+
+// Cancela o seu pedido, ou desiste do favor que aceitou.
+send_favor_cancel :: proc(index: u8) {
+	buf := [2]u8{C_FAVOR_CANCEL, index}
 	net_send(buf[:])
 }

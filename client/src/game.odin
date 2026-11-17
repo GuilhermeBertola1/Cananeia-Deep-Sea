@@ -275,6 +275,8 @@ update :: proc() {
 		if s.merc_open do draw_mercenary()
 		if s.mermaid_open do draw_mermaid()
 		if s.mech_open do draw_mechanic()
+		if fv.board_open do draw_favor_board()
+		if fv.post_open do draw_favor_post()
 		if s.inv_open do draw_inventory()
 		if s.big_map do draw_big_map()
 	}
@@ -338,14 +340,14 @@ start_offline :: proc() {
 
 // --- jogando -------------------------------------------------------------------
 
-// Alguma janela aberta (NPC ou inventário): o barco não anda nem atira.
+// Alguma janela aberta (NPC, quadro de favores ou inventário): o barco não anda nem atira.
 menu_open :: proc() -> bool {
-	return s.shop_open || s.yard_open || s.inv_open || s.merc_open || s.mermaid_open || s.mech_open || s.armory_open || s.peddler_open
+	return s.shop_open || s.yard_open || s.inv_open || s.merc_open || s.mermaid_open || s.mech_open || s.armory_open || s.peddler_open || fv.board_open || fv.post_open
 }
 
-// Fecha as janelas dos NPCs. O inventário fica como está.
-@(private = "file")
+// Fecha as janelas dos NPCs e as do quadro de favores. O inventário fica como está.
 close_npcs :: proc() {
+	close_favors()
 	s.shop_open = false
 	s.yard_open = false
 	s.armory_open = false
@@ -363,6 +365,7 @@ update_playing :: proc() {
 		s.discard_armed = false
 	}
 	if s.inv_open do update_inventory()
+	update_favor_keys()
 	dx, dy: i8
 	if !menu_open() {
 		if rl.IsKeyDown(.A) || rl.IsKeyDown(.LEFT) do dx -= 1
@@ -619,7 +622,6 @@ add_log :: proc(format: string, args: ..any) {
 	s.log_count += 1
 }
 
-@(private = "file")
 add_popup :: proc(color: rl.Color, format: string, args: ..any) {
 	p := &s.popups[s.popup_next]
 	s.popup_next = (s.popup_next + 1) % len(s.popups)
@@ -897,6 +899,8 @@ on_net_message :: proc(data: []u8) {
 			add_log("Mascate: \"Essa você já me entregou. Volte na próxima troca.\"")
 		case EV_QUEST_MISSING:
 			add_log("Mascate: \"Preciso de %d %s, e você só tem %d.\"", count, species_name(species), value)
+		case EV_FAVOR_POSTED ..= EV_FAVOR_FAILED:
+			favor_event(kind, u8(species), count, value)
 		case EV_CANT_COMBINE:
 			add_log("Mecânico: \"Só junto dois itens do mesmo tipo, marujo.\"")
 		case EV_BITTEN:
@@ -1041,6 +1045,9 @@ on_net_message :: proc(data: []u8) {
 		for &l in levels do l = int(read_u8(&r))
 		if !r.ok do return
 		s.boat_level = levels
+
+	case S_FAVORS:
+		read_favors(&r)
 
 	case S_WAYPOINTS:
 		n := int(read_u8(&r))
