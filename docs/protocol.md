@@ -35,6 +35,9 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | `0x0C` | `C_BUY` | `u8` loja (0 armeiro, 1 + v mascate da vila v), `u8` oferta. No armeiro, só no cais do forte; no mascate, só no cais daquela vila |
 | `0x0D` | `C_DELIVER` | Entrega a encomenda do mascate da vila onde o barco está |
 | `0x0E` | `C_WAYPOINT` | `u8` índice (0 a 7), `u16` x, `u16` y: marca o waypoint; x = y = 0 apaga |
+| `0x0F` | `C_FAVOR_POST` | `u8` tipo (1 entrega, 2 escolta, 3 socorro), `u8` espécie (entrega) ou minutos (escolta, 1 a 15), `u8` quantidade (entrega, 1 a 50), `u32` recompensa em centavos (mínimo $1). Entrega e escolta só no cais; socorro só avariado no mar. Ver "Quadro de favores" |
+| `0x10` | `C_FAVOR_TAKE` | `u8` índice no quadro: aceita o favor |
+| `0x11` | `C_FAVOR_CANCEL` | `u8` índice no quadro: quem pediu cancela; quem aceitou desiste |
 
 ## Servidor → cliente
 
@@ -52,6 +55,7 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | `0x8A` | `S_BOAT` | ao entrar e depois de um upgrade | `u8` nível da vela, `u8` do casco, `u8` do leme (0 a 4) |
 | `0x8B` | `S_CATALOG` | a cada 1 s para quem está no cais de uma vila, e logo depois de uma compra, entrega ou troca | ver abaixo |
 | `0x8C` | `S_WAYPOINTS` | ao entrar e depois de cada `C_WAYPOINT` | `u8` n (8), n × (`u16` x, `u16` y): os waypoints do jogador, (0, 0) = vazio. Ficam no perfil e só o dono recebe |
+| `0x8D` | `S_FAVORS` | a cada 2 s e quando o quadro muda | o quadro de favores, ver "Quadro de favores" |
 
 ### `S_STATE`
 
@@ -149,6 +153,13 @@ Na neblina, a lista de outros barcos e a de bichos só trazem quem está a até 
 | 46 | entregou a encomenda: `espécie` = espécie, `quantidade` = peixes, `valor` = pagamento (o baú vem num evento 6 ou 7 em seguida) |
 | 47 | encomenda: você já entregou neste catálogo |
 | 48 | encomenda: falta peixe: `espécie` = espécie, `quantidade` = quantos ele pede, `valor` = quantos você tem |
+| 49 | favor: seu pedido entrou no quadro. `espécie` = tipo do favor, `valor` = recompensa (já em garantia) |
+| 50 | favor: aceito (`quantidade` 0: alguém aceitou o seu; 1: você aceitou) |
+| 51 | favor: cumprido (`quantidade` 0: o seu; 1: você cumpriu e recebeu `valor`) |
+| 52 | favor: venceu o prazo (a garantia voltou; quem tinha aceitado perdeu 1 de reputação) |
+| 53 | favor: recusado. `espécie` = por quê: 1 já tem um pedido aberto, 2 recompensa fora do seu dinheiro (ou menos de $1), 3 lugar errado, 4 quadro cheio, 5 pedido inválido, 6 não dá para aceitar |
+| 54 | favor: cancelado (`quantidade` 1 = o ajudante desistiu, ou foi você que desistiu) |
+| 55 | favor: a escolta falhou, quem pediu afundou (a garantia voltou) |
 
 ### `S_INVENTORY`
 
@@ -264,6 +275,40 @@ A tabela está em `server/components/game/weapon.c` e, para a mira, em `client/s
 - Cada NPC mora numa "casa": o porto ou uma vila. O servidor de teste põe 6 no porto e 6 em cada vila que está a até 300 células de alguém (`cananeia-host pasta porta npcs_porto npcs_vila` muda). Os de vila nascem no cais dela, um por segundo, e vão embora quando ninguém está a até 500 células da vila nem do barco; o id fica livre e pode voltar com outro NPC, que chega com um `S_PLAYER` novo. O ESP32 não põe nenhum.
 - Pescam, vendem, consertam, batem na costa, tomam mordida e morrem como todo mundo. Não atiram, não recolhem bag nem coroa, não entram no ranking e não fazem nascer cardume nem tubarão em volta deles. Afundado, um NPC deixa a bag com o porão (sem coroa).
 - Cada um escolhe a estratégia da viagem com um bandido multibraço (`brain.c`): perto do porto, caçar cardume, região de estoque cheio ou ir vender na vila que paga mais. A recompensa é o lucro da viagem por minuto. Perto de casa, estoque cheio e vila sorteiam a área de pesca em volta da casa. A estratégia vai no `S_PLAYER` (0 perto de casa, 1 caçar cardume, 2 estoque cheio, 3 vender na vila), reenviado para todos no começo de cada viagem.
+
+### Quadro de favores (`S_FAVORS`)
+
+Um capitão pede um favor e deixa a recompensa **em garantia**: o dinheiro sai na hora (`C_FAVOR_POST`) e fica guardado no perfil (`escrow`). Ela vai para quem cumprir, ou volta para quem pediu quando o prazo acaba ou quando ele cancela antes de alguém aceitar. Se o servidor reiniciar, os favores somem e a garantia volta.
+
+| Tipo | Onde pede | Prazo | Cumprido quando |
+| --- | --- | --- | --- |
+| 1 entrega | no cais de um balcão | 20 min | o ajudante chega no mesmo balcão com os peixes: vão para o porão de quem pediu (se estiver jogando e couber); o resto é vendido ali e o dinheiro vai para ele |
+| 2 escolta | no cais | minutos + 5 | o ajudante fica a até 30 células de quem pediu pelos minutos combinados, contando só com quem pediu fora do cais. Se quem pediu afundar, falha |
+| 3 socorro | no mar, avariado | 10 min | o ajudante fica parado a até 2 células por 5 s: o barco volta com 50% da vida. Some sozinho se quem pediu consertar, afundar ou sair |
+
+- Cada capitão tem no máximo 1 pedido aberto e 1 favor aceito; o quadro guarda até 16.
+- Reputação (no perfil): +1 para quem cumpre; −1 para quem aceita e deixa o prazo acabar, para quem desiste e para quem cancela depois de alguém aceitar (aí a garantia vai para o ajudante).
+- Pescadores NPC aceitam entregas que ficam 2 min sem ninguém, se já têm os peixes e estão a até 300 células do balcão. Eles recebem só o dinheiro (NPC não tem reputação). Se largarem a viagem, o favor volta para o quadro.
+
+Mandado a cada 2 s e quando algo muda, para cada jogador:
+
+```
+i16 sua reputação
+u8  n
+n × {
+  u8  índice (para C_FAVOR_TAKE / C_FAVOR_CANCEL)
+  u8  tipo, u8 estado (1 aberto, 2 aceito)
+  u8  espécie, u8 quantidade (entrega) ou minutos (escolta)
+  u32 recompensa em centavos
+  u16 segundos até o prazo
+  u16 x, u16 y          entrega: o balcão; escolta: onde pediu; socorro: onde o barco avariado está agora
+  u8  andamento em %    escolta e socorro
+  i16 reputação de quem pediu
+  nome quem pediu
+  u8  quem aceitou: 0 ninguém, 1 gente, 2 pescador NPC
+  nome quem aceitou (vazio se ninguém)
+}
+```
 
 ### Marcas do minimapa (`S_MARKS`)
 

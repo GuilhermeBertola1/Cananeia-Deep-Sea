@@ -61,6 +61,8 @@ typedef struct {
     uint32_t npc_tows;               // vezes que encalharam e foram rebocados
     int npc_using[NPC_STRATEGIES];   // quantos estão usando cada estratégia agora
     int npc_best[NPC_STRATEGIES];    // quantos acham cada uma a melhor (maior média)
+    // Quadro de favores
+    uint32_t favors_posted, favors_done, favors_by_npc, favors_expired;
 } game_stats_t;
 
 void game_stats(game_stats_t *out);

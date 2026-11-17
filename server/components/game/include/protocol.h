@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define PROTOCOL_VERSION 12
+#define PROTOCOL_VERSION 13
 #define NAME_MAX_LEN 16
 #define PASSWORD_MIN_LEN 4
 #define PASSWORD_MAX_LEN 32
@@ -27,6 +27,9 @@ enum {
     C_BUY = 0x0C,     // u8 loja (SHOP_*), u8 oferta
     C_DELIVER = 0x0D, // entrega a encomenda do mascate da vila onde está
     C_WAYPOINT = 0x0E, // u8 índice, u16 x, u16 y: marca o waypoint (x = y = 0 apaga)
+    C_FAVOR_POST = 0x0F,   // u8 tipo (FAVOR_*), u8 espécie (entrega) ou minutos (escolta), u8 quantidade, u32 recompensa
+    C_FAVOR_TAKE = 0x10,   // u8 índice no quadro: aceita o favor
+    C_FAVOR_CANCEL = 0x11, // u8 índice no quadro: cancela o seu pedido ou desiste do que aceitou
 };
 
 // Servidor -> cliente
@@ -43,7 +46,17 @@ enum {
     S_BOAT = 0x8A,
     S_CATALOG = 0x8B, // catálogo do mascate da vila onde o barco está
     S_WAYPOINTS = 0x8C, // u8 n, n x {u16 x, u16 y}: os waypoints do jogador ((0, 0) = vazio)
+    S_FAVORS = 0x8D,    // i16 sua reputação, u8 n, n x favor (ver docs/protocol.md)
 };
+
+// Quadro de favores.
+enum { FAVOR_DELIVERY = 1, FAVOR_ESCORT = 2, FAVOR_RESCUE = 3 };
+enum { FAVOR_OPEN = 1, FAVOR_TAKEN = 2 };
+// Quem aceitou (no S_FAVORS).
+enum { FAVOR_HELPER_NONE = 0, FAVOR_HELPER_PERSON = 1, FAVOR_HELPER_NPC = 2 };
+// No EV_FAVOR_REFUSED, `espécie` diz por quê.
+enum { FAVOR_ERR_HAS_ONE = 1, FAVOR_ERR_MONEY = 2, FAVOR_ERR_PLACE = 3, FAVOR_ERR_FULL = 4,
+       FAVOR_ERR_INVALID = 5, FAVOR_ERR_TAKE = 6 };
 
 // Waypoints: pontos que cada capitão marca no mapa, só ele vê. Ficam no perfil.
 #define WAYPOINT_COUNT 8
@@ -61,7 +74,10 @@ enum { EV_CATCH = 1, EV_SOLD = 2, EV_HOLD_FULL = 3, EV_NOTHING_TO_SELL = 4, EV_W
        EV_WORLD_START = 36, EV_WORLD_END = 37,
        EV_BOSS_START = 38, EV_BOSS_HIT = 39, EV_BOSS_END = 40, EV_BOSS_REWARD = 41,
        EV_WEATHER = 42, EV_BOUGHT = 43,
-       EV_SOLD_OUT = 44, EV_CATALOG = 45, EV_QUEST_DONE = 46, EV_QUEST_WAIT = 47, EV_QUEST_MISSING = 48 };
+       EV_SOLD_OUT = 44, EV_CATALOG = 45, EV_QUEST_DONE = 46, EV_QUEST_WAIT = 47, EV_QUEST_MISSING = 48,
+       // Favores: `espécie` é o tipo (FAVOR_*), `valor` a recompensa; `quantidade` = 1 quando é com você como ajudante.
+       EV_FAVOR_POSTED = 49, EV_FAVOR_TAKEN = 50, EV_FAVOR_DONE = 51, EV_FAVOR_EXPIRED = 52,
+       EV_FAVOR_REFUSED = 53, EV_FAVOR_CANCELLED = 54, EV_FAVOR_FAILED = 55 };
 // Lojas do C_BUY: o armeiro, e (a partir do passo 4) o mascate de cada vila.
 enum { SHOP_ARMORY = 0, SHOP_VILLAGE = 1 };
 // Eventos do mundo (no EV_WORLD_START, `espécie` é o tipo).

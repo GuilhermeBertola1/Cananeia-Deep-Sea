@@ -3,7 +3,7 @@ package game
 // Lado do cliente do protocolo binário (docs/protocol.md e
 // server/components/game/include/protocol.h). Little-endian, uma mensagem por frame.
 
-PROTOCOL_VERSION :: 12
+PROTOCOL_VERSION :: 13
 NAME_MAX_LEN :: 16
 PASSWORD_MIN_LEN :: 4
 PASSWORD_MAX_LEN :: 32
@@ -23,6 +23,9 @@ C_COMBINE :: 0x0B
 C_BUY :: 0x0C
 C_DELIVER :: 0x0D
 C_WAYPOINT :: 0x0E
+C_FAVOR_POST :: 0x0F // a tela do quadro de favores vem no passo 4c-2
+C_FAVOR_TAKE :: 0x10
+C_FAVOR_CANCEL :: 0x11
 
 // Servidor -> cliente
 S_WELCOME :: 0x81
@@ -37,6 +40,7 @@ S_INVENTORY :: 0x89
 S_BOAT :: 0x8A
 S_CATALOG :: 0x8B
 S_WAYPOINTS :: 0x8C
+S_FAVORS :: 0x8D // por enquanto o cliente ignora (passo 4c-2)
 
 // Estratégia da viagem de um pescador NPC (o byte "estratégia" do S_PLAYER),
 // na ordem do enum NPC_NEAR_HOME... do game.h. "Casa" é o porto ou a vila do NPC.

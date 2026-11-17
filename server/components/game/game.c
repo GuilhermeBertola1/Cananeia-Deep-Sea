@@ -370,6 +370,23 @@ typedef struct {
     path_t path;
 } npc_t;
 
+// Um favor do quadro (ver "quadro de favores"). kind = 0: gaveta vazia.
+#define FAVOR_MAX 16 // cabe no S_FAVORS (buffer de 1 KB)
+typedef struct {
+    uint8_t kind;       // FAVOR_DELIVERY, FAVOR_ESCORT, FAVOR_RESCUE
+    uint8_t state;      // FAVOR_OPEN ou FAVOR_TAKEN
+    uint8_t species;    // entrega: a espécie
+    uint8_t count;      // entrega: quantos peixes; escolta: quantos minutos
+    int16_t poster;     // perfil de quem pediu
+    int16_t helper;     // perfil de quem aceitou (gente); -1 = ninguém
+    int16_t helper_npc; // slot do pescador NPC que aceitou; -1 = nenhum
+    int32_t x, y;       // entrega: o balcão; escolta e socorro: onde foi pedido
+    uint32_t reward;    // em garantia, em centavos
+    uint32_t posted;    // tick em que foi pedido
+    uint32_t deadline;  // tick em que o prazo acaba
+    uint32_t progress;  // escolta: ticks juntos no mar; socorro: ticks parado do lado
+} favor_t;
+
 static struct {
     uint32_t seed, tick, rng;
     uint32_t probe_sum[PROBE_COUNT]; // checksum das regiões de teste, para o cliente conferir
@@ -401,12 +418,21 @@ static struct {
     npc_t npcs[NPC_MAX];             // o cérebro e o plano de cada NPC (slot HUMAN_SLOTS + i)
     uint32_t npc_trips, npc_deaths, npc_tows, npc_left;
     int npc_per_village; // game_village_npcs
+    favor_t favors[FAVOR_MAX];
+    int favors_dirty; // mudou algo: manda o S_FAVORS no fim do tick
+    uint32_t favors_posted, favors_done, favors_by_npc, favors_expired; // para a simulação
     uint32_t sold;   // peixes vendidos desde o game_init (para a simulação)
     uint64_t earned; // e quanto pagaram, em centavos
 } g;
 
 static void npc_died(int slot); // na seção dos pescadores NPC
 static void npc_think(int slot);
+static void favor_try_deliver(int slot);  // quadro de favores (mais abaixo)
+static void favor_poster_died(int profile);
+static void favor_post(int slot, uint8_t kind, uint8_t a, uint8_t count, uint32_t reward);
+static void favor_take(int slot, uint8_t index);
+static void favor_cancel(int slot, uint8_t index);
+static void send_favors(int slot);
 
 static uint8_t out[1024];
 
@@ -1708,6 +1734,7 @@ static void die(int slot, int killer) {
     send_event(slot, EV_DIED, (uint8_t)killer, (uint16_t)fish, 0);
     send_inventory(slot);
     if (p->ai) npc_died(slot);
+    else favor_poster_died(p->profile);
 
     if (killer >= 0 && killer < MAX_PLAYERS && g.players[killer].state == SLOT_PLAYING) {
         prof(&g.players[killer])->kills++;
@@ -2644,6 +2671,7 @@ static void join(int slot, const uint8_t *data, size_t len) {
     send_prices(slot); // depois de descobrir as vilas em volta: o balcão mais perto pode ser uma delas
     send_marks(slot);
     send_waypoints(slot);
+    send_favors(slot);
     send_inventory(slot);
     send_boat(slot);
     send_rank(-1);
@@ -2908,6 +2936,13 @@ static void npc_go_sell(player_t *p, npc_t *n) {
     npc_go(p, n, NPC_RETURNING, DOCK_X, DOCK_Y);
 }
 
+// Aceitou uma entrega do quadro: volta já, para o balcão do favor.
+static void npc_deliver(int slot, int shop, int x, int y) {
+    npc_t *n = npc_of(slot);
+    n->shop = shop;
+    npc_go(&g.players[slot], n, NPC_RETURNING, x, y);
+}
+
 // (x, y) já está em (tx, ty) ou chega lá num passo, sem cortar quina de ilha?
 // "Colado" sozinho não basta: do lado de uma pedra, a célula de depois dela
 // está colada, mas o caminho dá a volta.
@@ -3099,6 +3134,7 @@ static void npc_think(int slot) {
     }
     // Chegou num balcão voltando para vender: vende tudo, conserta e começa outra viagem.
     if (n->phase == NPC_RETURNING && at_shop(p)) {
+        favor_try_deliver(slot); // se aceitou uma entrega deste balcão, entrega antes de vender o resto
         sell(slot, FISH_NONE);
         repair(slot);
         g.npc_trips++;
@@ -3236,6 +3272,389 @@ int game_add_npcs(int count) {
 
 void game_village_npcs(int n) { g.npc_per_village = clamp_int(n, 0, NPC_MAX); }
 
+// --- quadro de favores --------------------------------------------------------
+//
+// Um capitão pede um favor a outro e deixa a recompensa em garantia: o
+// dinheiro sai na hora de pedir e o servidor guarda (no perfil, em `escrow`,
+// para não sumir se o servidor reiniciar). Ela vai para quem cumprir, ou volta
+// para quem pediu se o prazo acabar ou se ele cancelar antes de alguém aceitar.
+//   - entrega: trazer `count` peixes de `species` até o balcão onde foi pedido;
+//   - escolta: ficar a até FAVOR_ESCORT_RANGE de quem pediu por `count` minutos;
+//   - socorro: quem está avariado no mar pede, e o ajudante para do lado dele
+//     por FAVOR_RESCUE_HOLD: o barco volta com FAVOR_RESCUE_HP_PCT da vida.
+// Reputação: +1 para quem cumpre, -1 para quem aceita e deixa o prazo
+// estourar, desiste, ou cancela um pedido que alguém já aceitou.
+
+#define FAVOR_MIN_REWARD 100                 // $1
+#define FAVOR_DELIVERY_MAX 50                // peixes numa entrega
+#define FAVOR_ESCORT_MAX_MIN 15              // minutos numa escolta
+#define FAVOR_DELIVERY_TIME (20 * 60 * TICK_HZ)
+#define FAVOR_RESCUE_TIME (10 * 60 * TICK_HZ)
+#define FAVOR_ESCORT_EXTRA (5 * 60 * TICK_HZ) // tempo para o ajudante chegar
+#define FAVOR_ESCORT_RANGE 30
+#define FAVOR_RESCUE_RANGE 2
+#define FAVOR_RESCUE_HOLD (5 * TICK_HZ)
+#define FAVOR_RESCUE_HP_PCT 50
+#define FAVOR_SEND_EVERY (2 * TICK_HZ)
+#define NPC_TAKE_FAVORS 1                    // pescadores NPC aceitam entregas que ninguém pegou
+#define NPC_FAVOR_WAIT (2 * 60 * TICK_HZ)    // depois de 2 min no quadro
+#define NPC_FAVOR_RANGE 300                  // se estiverem a até 300 células do balcão
+
+// O slot de quem está jogando com esse perfil, ou -1 (fora do jogo).
+static int slot_of_profile(int profile) {
+    for (int i = 0; i < HUMAN_SLOTS; i++)
+        if (is_human(&g.players[i]) && g.players[i].profile == profile) return i;
+    return -1;
+}
+
+// Slot do ajudante agora (gente ou NPC), ou -1 se ele não está no jogo.
+static int favor_helper_slot(const favor_t *f) {
+    if (f->helper_npc >= 0) {
+        const player_t *p = &g.players[f->helper_npc];
+        return p->state == SLOT_PLAYING && p->ai ? f->helper_npc : -1;
+    }
+    return f->helper >= 0 ? slot_of_profile(f->helper) : -1;
+}
+
+static void save_profile(int profile) { storage_save(profile, &g.profiles[profile]); }
+
+// Avisa alguém do favor, se estiver jogando (quem está fora vê o quadro quando voltar).
+static void favor_event(int profile, uint8_t ev, const favor_t *f, uint16_t as_helper) {
+    int s = slot_of_profile(profile);
+    if (s >= 0) send_event(s, ev, f->kind, as_helper, f->reward);
+}
+
+static void favor_close(favor_t *f) {
+    f->kind = 0;
+    g.favors_dirty = 1;
+}
+
+// A garantia volta para quem pediu.
+static void favor_refund(favor_t *f) {
+    profile_t *pr = &g.profiles[f->poster];
+    pr->escrow -= f->reward;
+    pr->money += f->reward;
+    save_profile(f->poster);
+}
+
+// A garantia vai para o ajudante. Gente ganha reputação; NPC só o dinheiro.
+static void favor_pay(favor_t *f, int done) {
+    profile_t *poster = &g.profiles[f->poster];
+    poster->escrow -= f->reward;
+    save_profile(f->poster);
+    if (f->helper_npc >= 0) {
+        prof(&g.players[f->helper_npc])->money += f->reward;
+        return;
+    }
+    profile_t *h = &g.profiles[f->helper];
+    h->money += f->reward;
+    if (done) h->reputation++, h->favors_done++;
+    save_profile(f->helper);
+}
+
+static void favor_done(favor_t *f) {
+    g.favors_done++;
+    if (f->helper_npc >= 0) g.favors_by_npc++;
+    favor_pay(f, 1);
+    favor_event(f->poster, EV_FAVOR_DONE, f, 0);
+    if (f->helper >= 0) favor_event(f->helper, EV_FAVOR_DONE, f, 1);
+    favor_close(f);
+    send_rank(-1);
+}
+
+static favor_t *favor_posted_by(int profile) {
+    for (int i = 0; i < FAVOR_MAX; i++)
+        if (g.favors[i].kind && g.favors[i].poster == profile) return &g.favors[i];
+    return 0;
+}
+
+static favor_t *favor_helped_by(int profile) {
+    for (int i = 0; i < FAVOR_MAX; i++)
+        if (g.favors[i].kind && g.favors[i].helper == profile) return &g.favors[i];
+    return 0;
+}
+
+static favor_t *favor_helped_by_npc(int slot) {
+    for (int i = 0; i < FAVOR_MAX; i++)
+        if (g.favors[i].kind && g.favors[i].helper_npc == slot) return &g.favors[i];
+    return 0;
+}
+
+// O balcão em (x, y), ou -1 (a vila saiu da lista de descobertas).
+static int market_at(int x, int y) {
+    for (int id = 0; id < market_count(); id++) {
+        int mx, my;
+        market_pos(id, &mx, &my);
+        if (mx == x && my == y) return id;
+    }
+    return -1;
+}
+
+static void favor_post(int slot, uint8_t kind, uint8_t a, uint8_t count, uint32_t reward) {
+    player_t *p = &g.players[slot];
+    profile_t *pr = prof(p);
+    uint8_t err = 0;
+    favor_t f = {.kind = kind, .state = FAVOR_OPEN, .poster = (int16_t)p->profile, .helper = -1, .helper_npc = -1,
+                 .reward = reward, .posted = g.tick, .x = p->x, .y = p->y};
+    if (kind == FAVOR_DELIVERY) {
+        if (!at_shop(p)) err = FAVOR_ERR_PLACE;
+        else if (a >= FISH_COUNT || count < 1 || count > FAVOR_DELIVERY_MAX) err = FAVOR_ERR_INVALID;
+        f.species = a, f.count = count;
+        f.deadline = g.tick + FAVOR_DELIVERY_TIME;
+        int mx, my;
+        market_pos(market_near(p), &mx, &my);
+        f.x = mx, f.y = my; // o balcão, não o barco
+    } else if (kind == FAVOR_ESCORT) {
+        if (!at_shop(p)) err = FAVOR_ERR_PLACE;
+        else if (a < 1 || a > FAVOR_ESCORT_MAX_MIN) err = FAVOR_ERR_INVALID;
+        f.count = a;
+        f.deadline = g.tick + (uint32_t)a * 60 * TICK_HZ + FAVOR_ESCORT_EXTRA;
+    } else if (kind == FAVOR_RESCUE) {
+        if (hp(p) > 0 || at_shop(p)) err = FAVOR_ERR_PLACE; // no cais é só consertar
+        f.deadline = g.tick + FAVOR_RESCUE_TIME;
+    } else {
+        err = FAVOR_ERR_INVALID;
+    }
+    favor_t *free_slot = 0;
+    for (int i = 0; i < FAVOR_MAX && !free_slot; i++)
+        if (!g.favors[i].kind) free_slot = &g.favors[i];
+    if (!err && favor_posted_by(p->profile)) err = FAVOR_ERR_HAS_ONE;
+    if (!err && (reward < FAVOR_MIN_REWARD || reward > pr->money)) err = FAVOR_ERR_MONEY;
+    if (!err && !free_slot) err = FAVOR_ERR_FULL;
+    if (err) { send_event(slot, EV_FAVOR_REFUSED, err, 0, 0); return; }
+    pr->money -= reward;
+    pr->escrow += reward;
+    save(p);
+    *free_slot = f;
+    g.favors_dirty = 1;
+    g.favors_posted++;
+    send_event(slot, EV_FAVOR_POSTED, kind, 0, reward);
+    send_rank(-1);
+}
+
+static void favor_take(int slot, uint8_t index) {
+    player_t *p = &g.players[slot];
+    favor_t *f = index < FAVOR_MAX ? &g.favors[index] : 0;
+    if (!f || !f->kind || f->state != FAVOR_OPEN || f->poster == p->profile || favor_helped_by(p->profile)) {
+        send_event(slot, EV_FAVOR_REFUSED, FAVOR_ERR_TAKE, 0, 0);
+        return;
+    }
+    f->state = FAVOR_TAKEN;
+    f->helper = (int16_t)p->profile;
+    f->progress = 0;
+    g.favors_dirty = 1;
+    favor_event(f->poster, EV_FAVOR_TAKEN, f, 0);
+    send_event(slot, EV_FAVOR_TAKEN, f->kind, 1, f->reward);
+}
+
+// Quem pediu cancela (antes de aceitarem: a garantia volta; depois: vai para
+// o ajudante e quem pediu perde reputação). Quem aceitou desiste: o favor
+// volta para o quadro e ele perde reputação.
+static void favor_cancel(int slot, uint8_t index) {
+    player_t *p = &g.players[slot];
+    favor_t *f = index < FAVOR_MAX ? &g.favors[index] : 0;
+    if (!f || !f->kind) return;
+    if (f->poster == p->profile) {
+        if (f->state == FAVOR_OPEN) {
+            favor_refund(f);
+        } else {
+            favor_pay(f, 0);
+            g.profiles[f->poster].reputation--;
+            save_profile(f->poster);
+            if (f->helper >= 0) favor_event(f->helper, EV_FAVOR_CANCELLED, f, 1);
+        }
+        send_event(slot, EV_FAVOR_CANCELLED, f->kind, 0, f->reward);
+        favor_close(f);
+        send_rank(-1);
+    } else if (f->helper == p->profile) {
+        prof(p)->reputation--;
+        save(p);
+        f->state = FAVOR_OPEN, f->helper = -1, f->progress = 0;
+        g.favors_dirty = 1;
+        send_event(slot, EV_FAVOR_CANCELLED, f->kind, 1, f->reward);
+        favor_event(f->poster, EV_FAVOR_CANCELLED, f, 1);
+    }
+}
+
+// O ajudante de uma entrega chegou num balcão: se é o do favor e tem os
+// peixes, entrega. Os peixes vão para o porão de quem pediu (se estiver
+// jogando e couber); o resto é vendido ali e o dinheiro vai para ele.
+static void favor_try_deliver(int slot) {
+    player_t *p = &g.players[slot];
+    favor_t *f = p->ai ? favor_helped_by_npc(slot) : favor_helped_by(p->profile);
+    if (!f || f->kind != FAVOR_DELIVERY || f->state != FAVOR_TAKEN || !at_shop(p)) return;
+    int id = market_near(p), mx, my;
+    market_pos(id, &mx, &my);
+    if (mx != f->x || my != f->y || prof(p)->hold[f->species] < f->count) return;
+    prof(p)->hold[f->species] -= f->count;
+    profile_t *poster = &g.profiles[f->poster];
+    int ps = slot_of_profile(f->poster);
+    int room = ps >= 0 ? g.players[ps].capacity - hold_count(&g.players[ps]) : 0;
+    int keep = room < 0 ? 0 : room < f->count ? room : f->count;
+    poster->hold[f->species] += (uint16_t)keep;
+    int rest = f->count - keep;
+    if (rest) {
+        poster->money += price_cents(market_get(id), f->species) * (uint32_t)rest;
+        market_sold(market_get(id), f->species, (uint32_t)rest);
+    }
+    favor_done(f);
+}
+
+// O ajudante NPC sai do quadro (largou a viagem ou foi embora): o favor volta a ficar aberto.
+static void favor_release_npc(favor_t *f) {
+    f->state = FAVOR_OPEN, f->helper_npc = -1, f->progress = 0;
+    g.favors_dirty = 1;
+}
+
+static void npc_deliver(int slot, int shop, int x, int y); // na seção dos NPCs
+
+// Entrega aberta há NPC_FAVOR_WAIT: um NPC que já tem os peixes, perto do
+// balcão e sem outro favor, aceita e vai levar.
+static void favor_npc_take(favor_t *f) {
+    int shop = market_at(f->x, f->y);
+    if (shop < 0) return;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        player_t *p = &g.players[slot];
+        if (p->state != SLOT_PLAYING || !p->ai || favor_helped_by_npc(slot)) continue;
+        if (prof(p)->hold[f->species] < f->count || cheb(p->x - f->x, p->y - f->y) > NPC_FAVOR_RANGE) continue;
+        f->state = FAVOR_TAKEN;
+        f->helper_npc = (int16_t)slot;
+        g.favors_dirty = 1;
+        favor_event(f->poster, EV_FAVOR_TAKEN, f, 0);
+        npc_deliver(slot, shop, f->x, f->y);
+        return;
+    }
+}
+
+// Quem pediu afundou: escolta acompanhada falha (a garantia volta).
+static void favor_poster_died(int profile) {
+    favor_t *f = favor_posted_by(profile);
+    if (!f || f->kind != FAVOR_ESCORT || f->state != FAVOR_TAKEN) return;
+    favor_refund(f);
+    favor_event(f->poster, EV_FAVOR_FAILED, f, 0);
+    if (f->helper >= 0) favor_event(f->helper, EV_FAVOR_FAILED, f, 1);
+    favor_close(f);
+}
+
+static void favor_expire(favor_t *f) {
+    g.favors_expired++;
+    favor_refund(f);
+    if (f->state == FAVOR_TAKEN && f->helper >= 0) {
+        g.profiles[f->helper].reputation--;
+        save_profile(f->helper);
+        favor_event(f->helper, EV_FAVOR_EXPIRED, f, 1);
+    }
+    favor_event(f->poster, EV_FAVOR_EXPIRED, f, 0);
+    favor_close(f);
+}
+
+// Todo tick: prazos, escolta e socorro andando, NPCs pegando entregas.
+static void update_favors(void) {
+    for (int i = 0; i < FAVOR_MAX; i++) {
+        favor_t *f = &g.favors[i];
+        if (!f->kind) continue;
+        if (g.tick >= f->deadline) { favor_expire(f); continue; }
+        int ps = slot_of_profile(f->poster);
+        if (f->kind == FAVOR_RESCUE && (ps < 0 || hp(&g.players[ps]) > 0)) {
+            // Saiu do jogo, afundou ou consertou de outro jeito: não precisa mais.
+            favor_refund(f);
+            favor_event(f->poster, EV_FAVOR_CANCELLED, f, 0);
+            if (f->helper >= 0) favor_event(f->helper, EV_FAVOR_CANCELLED, f, 1);
+            favor_close(f);
+            continue;
+        }
+        if (f->state == FAVOR_OPEN) {
+            if (NPC_TAKE_FAVORS && f->kind == FAVOR_DELIVERY && g.tick - f->posted >= NPC_FAVOR_WAIT && g.tick % TICK_HZ == 0)
+                favor_npc_take(f);
+            continue;
+        }
+        int hs = favor_helper_slot(f);
+        if (f->helper_npc >= 0 && (hs < 0 || npc_of(hs)->phase != NPC_RETURNING)) { favor_release_npc(f); continue; }
+        if (hs < 0) continue; // ajudante fora do jogo: o prazo continua correndo
+        const player_t *h = &g.players[hs];
+        if (f->kind == FAVOR_DELIVERY) {
+            favor_try_deliver(hs);
+        } else if (f->kind == FAVOR_ESCORT) {
+            if (ps < 0) continue;
+            const player_t *p = &g.players[ps];
+            if (!at_shop(p) && cheb(p->x - h->x, p->y - h->y) <= FAVOR_ESCORT_RANGE) f->progress++;
+            if (f->progress >= (uint32_t)f->count * 60 * TICK_HZ) favor_done(f);
+        } else if (f->kind == FAVOR_RESCUE) {
+            player_t *p = &g.players[ps];
+            if (cheb(p->x - h->x, p->y - h->y) <= FAVOR_RESCUE_RANGE && h->vel == 0) f->progress++;
+            else f->progress = 0;
+            if (f->progress >= FAVOR_RESCUE_HOLD) {
+                prof(p)->damage = (uint16_t)(hp_max(p) - hp_max(p) * FAVOR_RESCUE_HP_PCT / 100);
+                update_stats(p); // sai da avaria
+                save(p);
+                favor_done(f);
+            }
+        }
+    }
+}
+
+// O quadro inteiro, para um jogador (cada um recebe a própria reputação).
+static void send_favors(int slot) {
+    if (slot < 0) {
+        for (int i = 0; i < HUMAN_SLOTS; i++)
+            if (is_human(&g.players[i])) send_favors(i);
+        return;
+    }
+    writer_t w = writer(out, sizeof out);
+    put_u8(&w, S_FAVORS);
+    put_i16(&w, prof(&g.players[slot])->reputation);
+    size_t count_at = w.len;
+    put_u8(&w, 0);
+    uint8_t n = 0;
+    for (int i = 0; i < FAVOR_MAX; i++) {
+        const favor_t *f = &g.favors[i];
+        if (!f->kind) continue;
+        uint32_t left = f->deadline > g.tick ? (f->deadline - g.tick) / TICK_HZ : 0;
+        uint32_t need = f->kind == FAVOR_ESCORT ? (uint32_t)f->count * 60 * TICK_HZ : FAVOR_RESCUE_HOLD;
+        uint32_t pct = f->kind == FAVOR_DELIVERY ? 0 : f->progress * 100 / need;
+        int ps = slot_of_profile(f->poster);
+        int x = f->x, y = f->y;
+        if (f->kind == FAVOR_RESCUE && ps >= 0) x = g.players[ps].x, y = g.players[ps].y; // o barco avariado, onde estiver
+        put_u8(&w, (uint8_t)i);
+        put_u8(&w, f->kind);
+        put_u8(&w, f->state);
+        put_u8(&w, f->species);
+        put_u8(&w, f->count);
+        put_u32(&w, f->reward);
+        put_u16(&w, (uint16_t)(left > 0xFFFF ? 0xFFFF : left));
+        put_u16(&w, (uint16_t)x);
+        put_u16(&w, (uint16_t)y);
+        put_u8(&w, (uint8_t)(pct > 100 ? 100 : pct));
+        put_i16(&w, g.profiles[f->poster].reputation);
+        put_name(&w, g.profiles[f->poster].name);
+        if (f->helper_npc >= 0) {
+            put_u8(&w, FAVOR_HELPER_NPC);
+            put_name(&w, prof(&g.players[f->helper_npc])->name);
+        } else if (f->helper >= 0) {
+            put_u8(&w, FAVOR_HELPER_PERSON);
+            put_name(&w, g.profiles[f->helper].name);
+        } else {
+            put_u8(&w, FAVOR_HELPER_NONE);
+            put_name(&w, "");
+        }
+        n++;
+    }
+    w.buf[count_at] = n;
+    send_w(slot, &w);
+}
+
+// Servidor reiniciou: os favores (que só ficam na memória) se perderam, então
+// a garantia de cada perfil volta para o dinheiro dele.
+static void favors_refund_all_at_boot(void) {
+    for (int i = 0; i < MAX_PROFILES; i++) {
+        profile_t *pr = &g.profiles[i];
+        if (!pr->used || !pr->escrow) continue;
+        pr->money += pr->escrow;
+        pr->escrow = 0;
+        save_profile(i);
+    }
+}
+
 // --- API --------------------------------------------------------------------
 
 void game_init(uint32_t seed, uint32_t random_seed, game_send_fn send) {
@@ -3255,6 +3674,7 @@ void game_init(uint32_t seed, uint32_t random_seed, game_send_fn send) {
     place_armory();
     new_catalog();
     storage_load_all(g.profiles, MAX_PROFILES);
+    favors_refund_all_at_boot();
     update_schools();
     g.next_event = EVENT_FIRST + rnd_below(EVENT_FIRST);
     g.ghost = -1;
@@ -3333,6 +3753,17 @@ void game_receive(int slot, const uint8_t *data, size_t len) {
     case C_WAYPOINT:
         if (len >= 6) set_waypoint(slot, data[1], data[2] | data[3] << 8, data[4] | data[5] << 8);
         break;
+    case C_FAVOR_POST:
+        if (len >= 8)
+            favor_post(slot, data[1], data[2], data[3],
+                       (uint32_t)data[4] | (uint32_t)data[5] << 8 | (uint32_t)data[6] << 16 | (uint32_t)data[7] << 24);
+        break;
+    case C_FAVOR_TAKE:
+        if (len >= 2) favor_take(slot, data[1]);
+        break;
+    case C_FAVOR_CANCEL:
+        if (len >= 2) favor_cancel(slot, data[1]);
+        break;
     }
 }
 
@@ -3372,6 +3803,8 @@ void game_stats(game_stats_t *out) {
     out->npc_deaths = g.npc_deaths;
     out->npc_tows = g.npc_tows;
     out->npc_left = g.npc_left;
+    out->favors_posted = g.favors_posted, out->favors_done = g.favors_done;
+    out->favors_by_npc = g.favors_by_npc, out->favors_expired = g.favors_expired;
     out->sold = g.sold;
     out->earned = g.earned;
     for (int i = 0; i < MAX_SCHOOLS; i++) out->schools += g.schools[i].alive;
@@ -3404,6 +3837,11 @@ void game_tick(void) {
     update_predators();
     update_boss();
     update_drops();
+    update_favors();
+    if (g.favors_dirty || g.tick % FAVOR_SEND_EVERY == 0) {
+        send_favors(-1);
+        g.favors_dirty = 0;
+    }
     for (int i = 0; i < MAX_PLAYERS; i++)
         if (is_human(&g.players[i])) send_state(i);
     // Mudou o balcão mais perto? Manda os preços dele na hora, sem esperar o

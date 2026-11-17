@@ -13,10 +13,11 @@
 // fazendo. Mesma semente = mesmo resultado, sempre: é isso que deixa comparar
 // uma mudança com a outra.
 //
-// Uso: sim [capitães] [minutos] [semente] [arquivo.csv] [npcs do porto] [npcs por vila]
+// Uso: sim [capitães] [minutos] [semente] [arquivo.csv] [npcs do porto] [npcs por vila] [favores]
 //   sim                       -> 8 capitães, 60 min, semente 1337, sim.csv, 8 NPCs no porto, 6 por vila
 //   sim 4 240 42 a.csv 16     -> 4 capitães, 4 horas, semente 42, 16 NPCs no porto
 //   sim 8 60 1337 b.csv 0 0   -> sem NPC nenhum (igual ao passo 1)
+//   sim 8 240 1337 c.csv 8 6 1 -> e os capitães pedem entregas no quadro de favores
 // Os capitães pescam perto do porto: só as vilas a até 300 células dele ganham NPCs.
 #include <stdint.h>
 #include <stdio.h>
@@ -51,6 +52,7 @@ static int n_caps = 8;
 static int by_slot[MAX_PLAYERS]; // slot -> capitão (-1 = não é capitão)
 static const char *STRATEGY[NPC_STRATEGIES] = {"casa", "cardume", "estoque", "vila"};
 static unsigned errors;
+static int favors; // 1 = os capitães pedem entregas no quadro de favores
 static uint32_t tick; // nosso relógio: o jogo não usa o relógio de verdade
 
 static uint32_t rng;
@@ -147,6 +149,14 @@ static void think(captain_t *c) {
             uint8_t m[1] = {C_REPAIR};
             send_msg(c, m, 1);
         }
+        // Metade das vezes que passa no cais pede 5 peixes das espécies 0, 1 ou 2 por $15
+        // (com um pedido já aberto, o jogo recusa: tudo bem).
+        if (favors && rnd() % 2 == 0) {
+            uint32_t reward = 1500;
+            uint8_t m[8] = {C_FAVOR_POST, FAVOR_DELIVERY, (uint8_t)(rnd() % 3), 5,
+                            (uint8_t)reward, (uint8_t)(reward >> 8), 0, 0};
+            send_msg(c, m, 8);
+        }
         c->plan = GO_FISH;
     }
 
@@ -210,6 +220,7 @@ int main(int argc, char **argv) {
     const char *path = argc > 4 ? argv[4] : "sim.csv";
     int n_npcs = argc > 5 ? atoi(argv[5]) : 8;
     int per_village = argc > 6 ? atoi(argv[6]) : 6;
+    favors = argc > 7 ? atoi(argv[7]) : 0;
     if (n_caps < 0) n_caps = 0;
     if (n_caps > HUMAN_SLOTS) n_caps = HUMAN_SLOTS;
     if (minutes < 1) minutes = 1;
@@ -256,6 +267,9 @@ int main(int argc, char **argv) {
         for (int i = 0; i < NPC_STRATEGIES; i++) printf(" %s %d", STRATEGY[i], s.npc_best[i]);
         printf("\n");
     }
+    if (s.favors_posted)
+        printf("Favores: %u pedidos, %u cumpridos (%u por NPCs), %u venceram o prazo\n", s.favors_posted,
+               s.favors_done, s.favors_by_npc, s.favors_expired);
     printf("%d min de jogo em %.1f s (%.0fx mais rápido que o real)\n", minutes, secs, minutes * 60.0 / secs);
     return errors ? 1 : 0;
 }

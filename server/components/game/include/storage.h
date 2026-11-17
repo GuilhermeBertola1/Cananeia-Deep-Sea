@@ -46,16 +46,24 @@ typedef struct {
     uint8_t mission_target;    // índice do perfil do alvo
     uint8_t map_version;       // MAP_VERSION do mapa em que x, y foram salvos (0 = mapa antigo)
     uint16_t waypoint[WAYPOINT_COUNT][2]; // x, y de cada waypoint; (0, 0) = vazio
+    int16_t reputation;        // quadro de favores: +1 por favor cumprido, -1 por favor largado
+    uint16_t favors_done;      // quantos favores já cumpriu
+    uint32_t escrow;           // recompensa do favor que pediu, guardada em garantia (centavos)
 } profile_t;
 
 #define PROFILE_V03_SIZE 200
 #define PROFILE_V04_SIZE 204
 #define PROFILE_V05_SIZE 288
+// v1.2 tinha 336 bytes: os waypoints acabam no 334 e os 2 últimos eram
+// sobra de alinhamento. A reputação nova cai justo nessa sobra, então o
+// upgrade zera a partir dela (e não a partir do 336).
+#define PROFILE_V12_SIZE 336
 
 static inline void profile_upgrade(profile_t *p, size_t old_size) {
     size_t keep = old_size == PROFILE_V03_SIZE   ? offsetof(profile_t, boat)
                   : old_size == PROFILE_V04_SIZE ? offsetof(profile_t, loot)
                   : old_size == PROFILE_V05_SIZE ? offsetof(profile_t, enchant)
+                  : old_size == PROFILE_V12_SIZE ? offsetof(profile_t, reputation)
                                                  : old_size;
     memset((uint8_t *)p + keep, 0, sizeof(profile_t) - keep);
 }
