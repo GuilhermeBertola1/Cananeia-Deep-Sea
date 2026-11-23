@@ -23,7 +23,7 @@
 #define CHEST_PER_MILLE 4
 #define SAVE_EVERY (30 * TICK_HZ)
 #define RANK_SIZE 10
-#define MAX_SHOTS 32
+#define MAX_SHOTS 64
 #define MAX_DROPS 32
 #define DROP_LIFE (5 * 60 * TICK_HZ) // bag e coroa somem do mar em 5 minutos
 // Posição do tiro em 1/256 de célula, para andar em qualquer ângulo só com inteiros.
@@ -124,25 +124,46 @@
 #define BOSS_SENSE 25                  // de quantas células ele vê um barco
 #define BOSS_HELPER_PCT 10             // quem deu 10% do dano ganha um baú
 
+// Golpes dos bosses (v1.3): ver "bosses" mais abaixo. Tempos em ticks (10 = 1 s).
+#define BOSS_APPROACH_MAX (4 * TICK_HZ) // tempo máximo chegando perto antes de avisar mesmo assim
+#define BOSS_PHASE2_REST_PCT 70         // na fase 2 (menos de metade da vida) descansa 30% menos
+#define BOSS_REWARD_DEALT 10            // recompensa do golpe: 10 por ponto de dano dado...
+#define BOSS_REWARD_TAKEN 1             // ... menos 1 por ponto levado no mesmo tempo
+#define BOSS_MAX_REPEAT 2               // nunca o mesmo golpe 3 vezes seguidas: boss previsível não tem graça
+
 #define MEGA_SPEED 5          // células por segundo, nadando
-#define MEGA_CHARGE_SPEED 12  // na investida: nenhum barco foge
-#define MEGA_CHARGE_FROM 12   // começa a investida a essa distância
-#define MEGA_CHARGE_TIME (2 * TICK_HZ)
-#define MEGA_REST (4 * TICK_HZ) // depois de morder (ou errar), descansa
+#define MEGA_CHARGE_SPEED 12  // na investida: corre até o ponto avisado
+#define MEGA_CHARGE_FROM 12   // chega a essa distância antes de avisar a investida
 #define MEGA_BITE 25
+#define MEGA_DIVE_DAMAGE 30   // mergulho: some e sai embaixo do círculo avisado
+#define MEGA_DIVE_R 2
+#define MEGA_DIVE_LOCK 8      // nos últimos 0,8 s do aviso o círculo para de seguir o barco
+#define MEGA_FRENZY_SPEED 8   // frenesi (fase 2): mais rápido, morde de pouco em pouco
+#define MEGA_FRENZY_BITE 12
+#define MEGA_FRENZY_EVERY 15
 
 #define KRAKEN_REACH 12              // alcance dos tentáculos: canhão (18) e mosquete (14) batem de fora
 #define KRAKEN_ARMS 3                // quantos barcos ele agarra de uma vez
-#define KRAKEN_EVERY (3 * TICK_HZ)   // um ataque a cada 3 s
 #define KRAKEN_DAMAGE 12
 #define KRAKEN_PULL 2                // células que o tentáculo puxa o barco para perto
+#define KRAKEN_DASH_LEN 10           // dash: dispara em linha reta até 10 células
+#define KRAKEN_DASH_DAMAGE 20        // em cada barco que estiver no caminho
+#define KRAKEN_INK_SHOTS 12          // anel de tinta: 12 jatos em volta
+#define KRAKEN_INK_DAMAGE 10
+#define KRAKEN_INK_RANGE 14
+#define KRAKEN_INK_SPEED 2
+#define KRAKEN_WHIRL_R 18            // redemoinho (fase 2): puxa quem está a até 18 células
+#define KRAKEN_WHIRL_EVERY TICK_HZ   // 1 célula por segundo
+#define KRAKEN_WHIRL_DAMAGE 3
 
 #define CTHULHU_SPEED 2                // células por segundo: lento, mas vai em qualquer água
-#define CTHULHU_RING_EVERY (5 * TICK_HZ) // a cada 5 s, um anel de 8 tiros
-#define CTHULHU_RING_DAMAGE 12
+#define CTHULHU_RING_DAMAGE 12         // anel de 8 tiros, girando 22,5 graus a cada vez
 #define CTHULHU_RING_RANGE 16
 #define CTHULHU_RING_SPEED 2
 #define CTHULHU_MADNESS_R 15           // perto dele, o leme fica invertido
+#define CTHULHU_CALL_SHARKS 2          // chamado do abismo: tubarões perto do alvo
+#define CTHULHU_GAZE_LEN 20            // olhar (fase 2): uma linha de 20 células
+#define CTHULHU_GAZE_DAMAGE 35
 
 // Mecânico: preço pela raridade mínima do item que sai. Nunca sai comum:
 // dois comuns já dão um raro.
@@ -263,6 +284,7 @@ typedef struct {
     uint8_t move_budget; // em décimos de célula, igual ao barco
     uint8_t bite;        // ticks até poder morder de novo
     uint8_t grabbed;     // ticks que ainda fica preso pelo Tentáculo
+    uint8_t summoned;    // chamado pelo Cthulhu: a mordida conta como golpe dele
 } predator_t;
 
 // O evento do mundo que está acontecendo agora (só um por vez).
@@ -279,6 +301,8 @@ typedef struct {
     uint8_t kind;  // WEATHER_*
     uint32_t ends; // tick em que muda (para limpo ou para o próximo)
 } weather_t;
+
+#define BOSS_MOVES_MAX 4 // golpes na lista de cada boss (o último só na fase 2)
 
 // Cada boss: vida (base + um tanto por jogador online), tamanho, prêmio e arma única.
 typedef struct {
@@ -302,10 +326,19 @@ typedef struct {
     uint8_t heading;     // para onde nada sem alvo (0 a 7)
     uint8_t move_budget; // em décimos de célula
     uint8_t grabbed;     // preso pelo Tentáculo (sim, até o boss)
-    uint8_t attack;      // ticks de ataque: investida do Megalodon, tentáculos do Kraken, anel do Cthulhu
-    uint8_t rest;        // ticks até poder atacar de novo
+    uint8_t phase;       // 1, ou 2 abaixo de metade da vida
+    uint8_t slot;        // índice do golpe de agora em BOSS_MOVES[kind]
+    uint8_t move;        // BMOVE_* do golpe de agora (BMOVE_NONE = nenhum)
+    uint8_t stage;       // BSTAGE_*: chegando, avisando, batendo, descansando
+    uint8_t timer;       // ticks que faltam nessa etapa
+    uint8_t spin;        // o anel do Cthulhu gira meia casa a cada vez
+    uint8_t repeats;     // quantas vezes seguidas usou o golpe `slot`
+    uint16_t move_count; // golpes nessa aparição
+    int32_t tx, ty;      // onde o golpe vai bater (o cliente desenha o aviso)
+    int32_t dealt, taken; // dano dado e levado desde o começo do golpe (a nota do bandido)
     uint32_t ends;       // tick em que vai embora
     uint16_t dmg[MAX_PLAYERS]; // dano que cada slot deu nele
+    uint8_t hitmask[MAX_PLAYERS]; // quem esse golpe já acertou (cada um apanha uma vez)
 } boss_t;
 
 // Zonas seguras fixas. As das vilas e da sereia vêm das estruturas (in_safe_zone).
@@ -431,6 +464,7 @@ static struct {
     int ghost;           // índice do navio fantasma em `predators` (-1 = não tem)
     uint16_t ghost_dmg[MAX_PLAYERS]; // dano que cada slot deu nele
     boss_t boss;
+    brain_t boss_brain[BOSS_COUNT]; // o que cada tipo de boss aprendeu (fica entre uma aparição e outra)
     uint32_t next_boss; // tick em que aparece o próximo boss
     weather_t weather;
     profile_t npc_profiles[NPC_MAX]; // perfis dos NPCs: só na memória, nunca salvos
@@ -1223,7 +1257,13 @@ static void send_state(int slot) {
     put_u16(&w, (uint16_t)(b->hp > 0 ? b->hp : 0));
     put_u16(&w, (uint16_t)b->hp_max);
     put_u16(&w, (uint16_t)(b->kind && b->ends > g.tick ? (b->ends - g.tick + TICK_HZ - 1) / TICK_HZ : 0));
-    put_u8(&w, b->attack);
+    put_u8(&w, b->stage == BSTAGE_HIT); // até a v13: "está atacando" (o desenho fica vermelho)
+    // Desde a v14: o golpe, a etapa, a fase e onde ele vai bater.
+    put_u8(&w, b->move);
+    put_u8(&w, b->stage);
+    put_u8(&w, b->phase);
+    put_u16(&w, (uint16_t)(b->kind ? b->tx : 0));
+    put_u16(&w, (uint16_t)(b->kind ? b->ty : 0));
 
     // Desde a v9: o clima, igual no mapa todo.
     put_u8(&w, g.weather.kind);
@@ -1842,6 +1882,7 @@ static void hit(int target, shot_t *sh) {
     pr->damage = (uint16_t)(pr->damage + dmg > hp_max(t) ? hp_max(t) : pr->damage + dmg);
     if (sh->fx == FX_LEECH) leech(shooter, dmg);
     if (sh->fx == FX_GRAB) t->grabbed = GRAB_TICKS, t->vel = 0;
+    if (sh->owner >= KILLER_BOSS && g.boss.kind) g.boss.dealt += dmg; // tiro de boss: conta para o golpe
     send_event(target, EV_HURT, sh->owner, (uint16_t)dmg, (uint32_t)hp(t));
     if (shooter >= 0) send_event(shooter, EV_HIT, (uint8_t)target, (uint16_t)dmg, (uint32_t)hp(t));
     // Vida 0 por tiro é morte (na costa continua sendo só avaria).
@@ -1969,8 +2010,8 @@ static int pred_step(predator_t *pd, int dx, int dy) {
     return 0;
 }
 
-// Um tubarão novo na bolha do barco p.
-static void spawn_shark(const player_t *p) {
+// Um tubarão novo na bolha do barco p. Devolve a vaga, ou -1.
+static int spawn_shark(const player_t *p) {
     for (int i = 0; i < MAX_PREDATORS; i++) {
         predator_t *pd = &g.predators[i];
         if (pd->alive) continue;
@@ -1980,10 +2021,11 @@ static void spawn_shark(const player_t *p) {
             if (tile(x, y) != TILE_DEEP || !far_from(x, y, PORT_X, PORT_Y, 50) || in_safe_zone(x, y)) continue;
             *pd = (predator_t){.alive = 1, .kind = PRED_SHARK, .x = x, .y = y, .hp = SHARK_HP,
                                .target = -1, .heading = (uint8_t)rnd_below(8)};
-            return;
+            return i;
         }
-        return;
+        return -1;
     }
+    return -1;
 }
 
 static void bite(int slot, const predator_t *pd) {
@@ -1991,6 +2033,7 @@ static void bite(int slot, const predator_t *pd) {
     profile_t *pr = prof(p);
     pr->damage = (uint16_t)(pr->damage + SHARK_BITE > hp_max(p) ? hp_max(p) : pr->damage + SHARK_BITE);
     update_stats(p);
+    if (pd->summoned && g.boss.kind) g.boss.dealt += SHARK_BITE;
     send_event(slot, EV_BITTEN, pd->kind, SHARK_BITE, (uint32_t)hp(p));
     if (hp(p) == 0) die(slot, KILLER_PREDATOR + pd->kind);
 }
@@ -2271,8 +2314,44 @@ static void update_weather(void) {
 }
 
 // --- bosses -------------------------------------------------------------------
+//
+// Desde a v1.3 cada boss tem uma lista de golpes (BOSS_MOVES). Um golpe passa
+// por quatro etapas:
+//   APPROACH: chega perto do alvo (só a investida precisa; no máximo 4 s);
+//   WARN:     avisa onde vai bater (o cliente desenha), e dá para desviar;
+//   HIT:      bate;
+//   REST:     descansa (30% menos na fase 2, abaixo de metade da vida).
+// Quem escolhe o golpe é um bandido (brain.c), um por tipo de boss, que lembra
+// de uma aparição para a outra. A recompensa de um golpe é o dano que ele deu
+// (x10) menos o dano que o boss levou do começo do golpe até o fim do
+// descanso. Contra quem luta de longe, ele aprende a usar o que alcança longe;
+// contra quem chega perto, o que pega de perto. O último golpe da lista só
+// entra na fase 2.
 
-// O Megalodon só nada no fundo; nenhum boss entra em zona segura.
+typedef struct {
+    uint8_t move; // BMOVE_*
+    uint8_t warn; // ticks de aviso
+    uint8_t hit;  // ticks batendo
+    uint8_t rest; // ticks descansando depois
+} boss_move_t;
+
+static const struct {
+    uint8_t count;
+    boss_move_t m[BOSS_MOVES_MAX];
+} BOSS_MOVES[BOSS_COUNT] = {
+    [BOSS_MEGALODON] = {3, {{BMOVE_CHARGE, 5, 20, 30}, {BMOVE_DIVE, 20, 1, 40}, {BMOVE_FRENZY, 5, 60, 40}}},
+    [BOSS_KRAKEN] = {4, {{BMOVE_GRAB, 8, 5, 25}, {BMOVE_DASH, 8, 5, 35}, {BMOVE_INK, 6, 5, 30}, {BMOVE_WHIRL, 6, 40, 50}}},
+    [BOSS_CTHULHU] = {3, {{BMOVE_RING, 5, 5, 45}, {BMOVE_CALL, 10, 1, 60}, {BMOVE_GAZE, 10, 3, 45}}},
+};
+
+// 16 direções a cada 22,5 graus, com comprimento ~8 (para mirar tiros sem seno).
+static const int8_t DIR16_X[16] = {8, 7, 6, 3, 0, -3, -6, -7, -8, -7, -6, -3, 0, 3, 6, 7};
+static const int8_t DIR16_Y[16] = {0, 3, 6, 7, 8, 7, 6, 3, 0, -3, -6, -7, -8, -7, -6, -3};
+// 12 direções a cada 30 graus, para o anel de tinta.
+static const int8_t DIR12_X[12] = {8, 7, 4, 0, -4, -7, -8, -7, -4, 0, 4, 7};
+static const int8_t DIR12_Y[12] = {0, 4, 7, 8, 7, 4, 0, -4, -7, -8, -7, -4};
+
+// O Megalodon e o Kraken só nadam no fundo; nenhum boss entra em zona segura.
 static int boss_water(int x, int y) {
     tile_t t = tile(x, y);
     int ok = g.boss.kind == BOSS_CTHULHU ? tile_is_water(t) : t == TILE_DEEP;
@@ -2288,30 +2367,43 @@ static int boss_step(int dx, int dy) {
     return 0;
 }
 
-// Anda `speed` células por segundo atrás do alvo, ou passeando se não tem.
-static void boss_swim(const player_t *prey, int speed) {
+// Anda `speed` células por segundo até (tx, ty). Devolve 1 se chegou (a 1 célula).
+static int boss_go(int tx, int ty, int speed) {
     boss_t *b = &g.boss;
     b->move_budget += speed;
     while (b->move_budget >= 10) {
         b->move_budget -= 10;
-        if (prey) {
-            if (iabs(prey->x - b->x) <= 1 && iabs(prey->y - b->y) <= 1) break; // já está em cima
-            boss_step((prey->x > b->x) - (prey->x < b->x), (prey->y > b->y) - (prey->y < b->y));
-        } else if (!boss_step(DIR_X[b->heading], DIR_Y[b->heading]) || rnd_below(10) == 0) {
-            b->heading = (uint8_t)rnd_below(8);
-        }
+        if (iabs(tx - b->x) <= 1 && iabs(ty - b->y) <= 1) return 1;
+        if (!boss_step((tx > b->x) - (tx < b->x), (ty > b->y) - (ty < b->y))) return 0;
+    }
+    return iabs(tx - b->x) <= 1 && iabs(ty - b->y) <= 1;
+}
+
+// Anda atrás do barco, ou passeando se não tem.
+static void boss_swim(const player_t *prey, int speed) {
+    boss_t *b = &g.boss;
+    if (prey) { boss_go(prey->x, prey->y, speed); return; }
+    b->move_budget += speed;
+    while (b->move_budget >= 10) {
+        b->move_budget -= 10;
+        if (!boss_step(DIR_X[b->heading], DIR_Y[b->heading]) || rnd_below(10) == 0) b->heading = (uint8_t)rnd_below(8);
     }
 }
 
-// Dano do boss num barco. Igual tiro: com vida 0, afunda.
+// Dano do boss num barco. Igual tiro: com vida 0, afunda. Conta para o golpe.
 static void boss_hurt(int slot, int dmg) {
     player_t *p = &g.players[slot];
     profile_t *pr = prof(p);
+    int before = hp(p);
     pr->damage = (uint16_t)(pr->damage + dmg > hp_max(p) ? hp_max(p) : pr->damage + dmg);
     update_stats(p);
+    g.boss.dealt += before - hp(p);
     send_event(slot, EV_HURT, (uint8_t)(KILLER_BOSS + g.boss.kind), (uint16_t)dmg, (uint32_t)hp(p));
     if (hp(p) == 0) die(slot, KILLER_BOSS + g.boss.kind);
 }
+
+// Barco que o boss pode atacar: jogando e fora da zona segura.
+static int boss_can_hit(const player_t *p) { return p->state == SLOT_PLAYING && !in_safe_zone(p->x, p->y); }
 
 // O barco mais perto, fora da zona segura, até `range` células. -1 se nenhum.
 static int boss_nearest(int range) {
@@ -2320,88 +2412,244 @@ static int boss_nearest(int range) {
     for (int t = 0; t < MAX_PLAYERS; t++) {
         const player_t *p = &g.players[t];
         int dx = p->x - g.boss.x, dy = p->y - g.boss.y;
-        if (p->state == SLOT_PLAYING && !in_safe_zone(p->x, p->y) && dist2(dx, dy) < best)
-            best = dist2(dx, dy), found = t;
+        if (boss_can_hit(p) && dist2(dx, dy) < best) best = dist2(dx, dy), found = t;
     }
     return found;
 }
 
-// Megalodon: nada atrás do barco mais perto e, chegando a 12 células, dá uma
-// investida rápida demais para fugir. Se morder, tira 25; depois descansa.
-static void update_megalodon(void) {
+// Bate em todo barco a até `r` células de (x, y), uma vez por golpe (hitmask).
+static void boss_hurt_around(int x, int y, int r, int dmg) {
+    for (int t = 0; t < MAX_PLAYERS; t++) {
+        player_t *p = &g.players[t];
+        if (!boss_can_hit(p) || g.boss.hitmask[t] || dist2(p->x - x, p->y - y) > (int64_t)r * r) continue;
+        g.boss.hitmask[t] = 1;
+        boss_hurt(t, dmg);
+    }
+}
+
+// Ponto a `len` células do boss na direção de (tx, ty).
+static void boss_aim(int tx, int ty, int len, int32_t *ox, int32_t *oy) {
+    const boss_t *b = &g.boss;
+    int dx = tx - b->x, dy = ty - b->y;
+    uint32_t d = isqrt((uint32_t)(dx * dx + dy * dy));
+    if (d == 0) dx = 1, dy = 0, d = 1;
+    *ox = b->x + dx * len / (int)d;
+    *oy = b->y + dy * len / (int)d;
+}
+
+// (px, py) está a até r células do segmento (ax, ay)-(bx, by)? Acha o ponto do
+// segmento mais perto (a + v * t, com t de 0 a 1 em "len2-ésimos") e mede.
+static int near_segment(int px, int py, int ax, int ay, int bx, int by, int r) {
+    int64_t vx = bx - ax, vy = by - ay;
+    int64_t len2 = vx * vx + vy * vy, t = len2 ? (px - ax) * vx + (py - ay) * vy : 0;
+    if (t < 0) t = 0;
+    if (t > len2) t = len2;
+    int64_t cx = ax + (len2 ? vx * t / len2 : 0), cy = ay + (len2 ? vy * t / len2 : 0);
+    return dist2((int)(px - cx), (int)(py - cy)) <= (int64_t)r * r;
+}
+
+// Golpe `i` da lista do boss de agora.
+static const boss_move_t *boss_move(int i) { return &BOSS_MOVES[g.boss.kind].m[i]; }
+
+// Escolhe o próximo golpe (o bandido do tipo de boss) e começa.
+static void boss_start_move(void) {
+    boss_t *b = &g.boss;
+    int n = BOSS_MOVES[b->kind].count - (b->phase == 2 ? 0 : 1); // o último só na fase 2
+    brain_t *br = &g.boss_brain[b->kind];
+    int pick = brain_choose_n(br, n);
+    if (b->move_count && pick == b->slot && b->repeats >= BOSS_MAX_REPEAT) {
+        // Já usou duas vezes seguidas: vai o golpe que está há mais tempo parado.
+        int other = -1;
+        for (int i = 0; i < n; i++)
+            if (i != pick && (other < 0 || br->last[i] < br->last[other])) other = i;
+        if (other >= 0) pick = other, br->current = (uint8_t)other, br->last[other] = br->round;
+    }
+    b->repeats = (uint8_t)(b->move_count && pick == b->slot ? b->repeats + 1 : 1);
+    b->move_count++;
+    b->slot = (uint8_t)pick;
+    b->move = boss_move(b->slot)->move;
+    b->stage = BSTAGE_APPROACH;
+    b->timer = BOSS_APPROACH_MAX;
+    b->dealt = b->taken = 0;
+    memset(b->hitmask, 0, sizeof b->hitmask);
+}
+
+// Chegou a hora de avisar: trava o ponto do golpe (tx, ty).
+static void boss_warn(const player_t *prey) {
+    boss_t *b = &g.boss;
+    b->stage = BSTAGE_WARN;
+    b->timer = boss_move(b->slot)->warn;
+    switch (b->move) {
+    case BMOVE_CHARGE:
+    case BMOVE_DIVE: b->tx = prey->x, b->ty = prey->y; break;
+    case BMOVE_DASH: boss_aim(prey->x, prey->y, KRAKEN_DASH_LEN, &b->tx, &b->ty); break;
+    case BMOVE_GAZE: boss_aim(prey->x, prey->y, CTHULHU_GAZE_LEN, &b->tx, &b->ty); break;
+    default: b->tx = b->x, b->ty = b->y; break; // golpes em volta dele
+    }
+}
+
+// O primeiro tick batendo: o que acontece de uma vez.
+static void boss_hit_start(void) {
+    boss_t *b = &g.boss;
+    switch (b->move) {
+    case BMOVE_DIVE: {
+        // Sai embaixo do círculo (se for fundo), e quem está nele leva a mordida.
+        int nx = b->tx, ny = b->ty;
+        if (boss_water(nx, ny)) b->x = nx, b->y = ny;
+        boss_hurt_around(b->tx, b->ty, MEGA_DIVE_R, MEGA_DIVE_DAMAGE);
+        break;
+    }
+    case BMOVE_GRAB: {
+        // Os tentáculos agarram os 3 barcos mais perto (até 12 células): tiram
+        // vida, prendem por 2 s e puxam o barco para perto dele.
+        for (int arm = 0; arm < KRAKEN_ARMS; arm++) {
+            int64_t best = KRAKEN_REACH * KRAKEN_REACH + 1;
+            int slot = -1;
+            for (int t = 0; t < MAX_PLAYERS; t++) {
+                const player_t *p = &g.players[t];
+                int dx = p->x - b->x, dy = p->y - b->y;
+                if (boss_can_hit(p) && !b->hitmask[t] && dist2(dx, dy) < best) best = dist2(dx, dy), slot = t;
+            }
+            if (slot < 0) break;
+            b->hitmask[slot] = 1;
+            player_t *p = &g.players[slot];
+            for (int i = 0; i < KRAKEN_PULL; i++) {
+                int nx = p->x + ((b->x > p->x) - (b->x < p->x)), ny = p->y + ((b->y > p->y) - (b->y < p->y));
+                if (iabs(nx - b->x) <= 1 && iabs(ny - b->y) <= 1) break; // já está colado nele
+                if (tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny;
+            }
+            p->grabbed = GRAB_TICKS;
+            p->vel = 0;
+            boss_hurt(slot, KRAKEN_DAMAGE);
+        }
+        break;
+    }
+    case BMOVE_INK:
+        for (int d = 0; d < KRAKEN_INK_SHOTS; d++)
+            spawn_shot(KILLER_BOSS + BOSS_KRAKEN, b->x, b->y, b->x + DIR12_X[d], b->y + DIR12_Y[d], KRAKEN_INK_SPEED,
+                       KRAKEN_INK_RANGE, KRAKEN_INK_DAMAGE, FX_NONE);
+        break;
+    case BMOVE_RING:
+        // 8 tiros a cada 45 graus; cada anel gira 22,5 graus em relação ao anterior,
+        // então o buraco seguro muda de lugar.
+        for (int d = 0; d < 8; d++) {
+            int i = (d * 2 + b->spin) % 16;
+            spawn_shot(KILLER_BOSS + BOSS_CTHULHU, b->x, b->y, b->x + DIR16_X[i], b->y + DIR16_Y[i], CTHULHU_RING_SPEED,
+                       CTHULHU_RING_RANGE, CTHULHU_RING_DAMAGE, FX_NONE);
+        }
+        b->spin ^= 1;
+        break;
+    case BMOVE_CALL:
+        if (b->target >= 0)
+            for (int i = 0; i < CTHULHU_CALL_SHARKS; i++) {
+                int s = spawn_shark(&g.players[b->target]);
+                if (s >= 0) g.predators[s].summoned = 1; // a mordida dele conta para o Cthulhu
+            }
+        break;
+    case BMOVE_GAZE:
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *p = &g.players[t];
+            if (boss_can_hit(p) && near_segment(p->x, p->y, b->x, b->y, b->tx, b->ty, 1)) {
+                b->hitmask[t] = 1;
+                boss_hurt(t, CTHULHU_GAZE_DAMAGE);
+            }
+        }
+        break;
+    }
+}
+
+// Cada tick batendo: os golpes que duram (investida, dash, frenesi, redemoinho).
+static void boss_hit_tick(const player_t *prey, int elapsed) {
+    boss_t *b = &g.boss;
+    switch (b->move) {
+    case BMOVE_CHARGE:
+        // Corre até o ponto avisado. Morde quem estiver colado, uma vez.
+        if (boss_go(b->tx, b->ty, MEGA_CHARGE_SPEED)) b->timer = 1;
+        boss_hurt_around(b->x, b->y, BOSSES[b->kind].r, MEGA_BITE);
+        break;
+    case BMOVE_DASH:
+        // 2 células por tick em linha reta; quem estiver no caminho leva o dano.
+        for (int i = 0; i < 2; i++) {
+            if (b->x == b->tx && b->y == b->ty) break;
+            int sx = (b->tx > b->x) - (b->tx < b->x), sy = (b->ty > b->y) - (b->ty < b->y);
+            if (!boss_step(sx, sy)) { b->timer = 1; break; }
+            boss_hurt_around(b->x, b->y, BOSSES[b->kind].r + 1, KRAKEN_DASH_DAMAGE);
+        }
+        break;
+    case BMOVE_FRENZY:
+        if (prey) boss_go(prey->x, prey->y, MEGA_FRENZY_SPEED);
+        if (elapsed % MEGA_FRENZY_EVERY == 0) {
+            memset(b->hitmask, 0, sizeof b->hitmask); // morde de novo a cada 1,5 s
+            boss_hurt_around(b->x, b->y, BOSSES[b->kind].r, MEGA_FRENZY_BITE);
+        }
+        break;
+    case BMOVE_WHIRL:
+        if (elapsed % KRAKEN_WHIRL_EVERY) break;
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            player_t *p = &g.players[t];
+            if (!boss_can_hit(p) || far_from(p->x, p->y, b->x, b->y, KRAKEN_WHIRL_R)) continue;
+            int nx = p->x + ((b->x > p->x) - (b->x < p->x)), ny = p->y + ((b->y > p->y) - (b->y < p->y));
+            if ((iabs(nx - b->x) > 1 || iabs(ny - b->y) > 1) && tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny;
+            p->vel = 0;
+            boss_hurt(t, KRAKEN_WHIRL_DAMAGE);
+        }
+        break;
+    }
+}
+
+// Fim do descanso: o golpe rendeu (dano dado x10) - (dano levado).
+static void boss_end_move(void) {
+    boss_t *b = &g.boss;
+    brain_reward(&g.boss_brain[b->kind], b->dealt * BOSS_REWARD_DEALT - b->taken * BOSS_REWARD_TAKEN);
+    b->stage = BSTAGE_NONE;
+    b->move = BMOVE_NONE;
+}
+
+static void update_boss_moves(void) {
     boss_t *b = &g.boss;
     if (b->target >= 0) {
         const player_t *t = &g.players[b->target];
-        if (t->state != SLOT_PLAYING || in_safe_zone(t->x, t->y) || far_from(t->x, t->y, b->x, b->y, BOSS_SENSE * 2))
-            b->target = -1, b->attack = 0;
+        if (!boss_can_hit(t) || far_from(t->x, t->y, b->x, b->y, BOSS_SENSE * 2)) b->target = -1;
     }
     if (b->target < 0 && g.tick % TICK_HZ == 0) b->target = (int8_t)boss_nearest(BOSS_SENSE);
     const player_t *prey = b->target >= 0 ? &g.players[b->target] : 0;
-    if (prey && !b->attack && !b->rest && !far_from(prey->x, prey->y, b->x, b->y, MEGA_CHARGE_FROM))
-        b->attack = MEGA_CHARGE_TIME;
-    boss_swim(prey, b->attack ? MEGA_CHARGE_SPEED : MEGA_SPEED);
-    if (!b->attack) return;
-    b->attack--;
-    if (iabs(prey->x - b->x) <= 1 && iabs(prey->y - b->y) <= 1) {
-        b->attack = 0;
-        b->rest = MEGA_REST;
-        boss_hurt(b->target, MEGA_BITE);
-    } else if (!b->attack) {
-        b->rest = MEGA_REST; // errou: cansou do mesmo jeito
-    }
-}
+    b->phase = b->hp * 2 < b->hp_max ? 2 : 1;
+    int speed = b->kind == BOSS_MEGALODON ? MEGA_SPEED : b->kind == BOSS_CTHULHU ? CTHULHU_SPEED : 0;
 
-// Kraken: fica parado no fundo e, a cada 3 s, os tentáculos agarram os 3
-// barcos mais perto (até 12 células): tiram vida, prendem por 2 s e puxam
-// o barco para perto dele. Quem tem arma de longe bate sem ser pego.
-static void update_kraken(void) {
-    boss_t *b = &g.boss;
-    if (b->attack) b->attack--;
-    if (b->rest) return;
-    b->rest = KRAKEN_EVERY;
-    uint8_t taken[MAX_PLAYERS] = {0};
-    for (int arm = 0; arm < KRAKEN_ARMS; arm++) {
-        int64_t best = KRAKEN_REACH * KRAKEN_REACH + 1;
-        int slot = -1;
-        for (int t = 0; t < MAX_PLAYERS; t++) {
-            const player_t *p = &g.players[t];
-            int dx = p->x - b->x, dy = p->y - b->y;
-            if (p->state == SLOT_PLAYING && !taken[t] && !in_safe_zone(p->x, p->y) && dist2(dx, dy) < best)
-                best = dist2(dx, dy), slot = t;
-        }
-        if (slot < 0) break;
-        taken[slot] = 1;
-        b->attack = 5; // o cliente desenha os tentáculos por meio segundo
-        player_t *p = &g.players[slot];
-        for (int i = 0; i < KRAKEN_PULL; i++) {
-            int nx = p->x + ((b->x > p->x) - (b->x < p->x)), ny = p->y + ((b->y > p->y) - (b->y < p->y));
-            if (iabs(nx - b->x) <= 1 && iabs(ny - b->y) <= 1) break; // já está colado nele
-            if (tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny;
-        }
-        p->grabbed = GRAB_TICKS;
-        p->vel = 0;
-        boss_hurt(slot, KRAKEN_DAMAGE);
+    switch (b->stage) {
+    case BSTAGE_NONE:
+        boss_swim(prey, speed);
+        if (prey) boss_start_move();
+        break;
+    case BSTAGE_APPROACH:
+        if (!prey) { b->stage = BSTAGE_NONE, b->move = BMOVE_NONE; break; } // perdeu o alvo: desiste (sem nota)
+        boss_swim(prey, speed);
+        if (--b->timer == 0 || b->move != BMOVE_CHARGE ||
+            !far_from(prey->x, prey->y, b->x, b->y, MEGA_CHARGE_FROM))
+            boss_warn(prey);
+        break;
+    case BSTAGE_WARN:
+        // Parado, avisando. No mergulho, o círculo segue o barco até travar.
+        if (b->move == BMOVE_DIVE && prey && b->timer > MEGA_DIVE_LOCK) b->tx = prey->x, b->ty = prey->y;
+        if (--b->timer) break;
+        b->stage = BSTAGE_HIT;
+        b->timer = boss_move(b->slot)->hit;
+        boss_hit_start();
+        break;
+    case BSTAGE_HIT: {
+        int elapsed = boss_move(b->slot)->hit - b->timer;
+        boss_hit_tick(prey, elapsed);
+        if (--b->timer) break;
+        b->stage = BSTAGE_REST;
+        int rest = boss_move(b->slot)->rest;
+        b->timer = (uint8_t)(b->phase == 2 ? rest * BOSS_PHASE2_REST_PCT / 100 : rest);
+        break;
     }
-}
-
-// Cthulhu: vem devagar atrás do barco mais perto e, a cada 5 s, solta um anel
-// de 8 tiros em volta. Quem chega a 15 células dele fica louco (is_mad).
-static void update_cthulhu(void) {
-    boss_t *b = &g.boss;
-    if (b->attack) b->attack--;
-    if (b->target >= 0) {
-        const player_t *t = &g.players[b->target];
-        if (t->state != SLOT_PLAYING || in_safe_zone(t->x, t->y) || far_from(t->x, t->y, b->x, b->y, BOSS_SENSE * 2))
-            b->target = -1;
+    case BSTAGE_REST:
+        boss_swim(prey, speed);
+        if (--b->timer == 0) boss_end_move();
+        break;
     }
-    if (b->target < 0 && g.tick % TICK_HZ == 0) b->target = (int8_t)boss_nearest(BOSS_SENSE);
-    boss_swim(b->target >= 0 ? &g.players[b->target] : 0, CTHULHU_SPEED);
-    if (b->rest || b->target < 0) return; // sem ninguém por perto, não gasta o anel
-    b->rest = CTHULHU_RING_EVERY;
-    b->attack = 5;
-    for (int d = 0; d < 8; d++)
-        spawn_shot(KILLER_BOSS + BOSS_CTHULHU, b->x, b->y, b->x + 8 * DIR_X[d], b->y + 8 * DIR_Y[d], CTHULHU_RING_SPEED,
-                   CTHULHU_RING_RANGE, CTHULHU_RING_DAMAGE, FX_NONE);
 }
 
 // Loucura do Cthulhu: barco perto dele (e fora da zona segura) tem o leme invertido.
@@ -2492,11 +2740,13 @@ static void boss_killed(void) {
 static int hit_boss(const shot_t *sh, int cx, int cy) {
     boss_t *b = &g.boss;
     if (!b->kind || b->hp <= 0) return 0;
+    if (b->move == BMOVE_DIVE && b->stage == BSTAGE_WARN) return 0; // mergulhado: o tiro passa por cima
     int r = BOSSES[b->kind].r, dx = cx - b->x, dy = cy - b->y;
     if (dist2(dx, dy) > r * r) return 0;
     int shooter = g.players[sh->owner].state == SLOT_PLAYING ? sh->owner : -1;
     int dmg = sh->damage < b->hp ? sh->damage : b->hp;
     b->hp = (int16_t)(b->hp - dmg);
+    b->taken += dmg;
     if (shooter >= 0) {
         b->dmg[shooter] = (uint16_t)(b->dmg[shooter] + dmg);
         send_event(shooter, EV_BOSS_HIT, b->kind, (uint16_t)dmg, (uint32_t)b->hp);
@@ -2519,10 +2769,7 @@ static void update_boss(void) {
         return;
     }
     if (b->grabbed) b->grabbed--;
-    if (b->rest) b->rest--;
-    if (b->kind == BOSS_MEGALODON) update_megalodon();
-    if (b->kind == BOSS_KRAKEN) update_kraken();
-    if (b->kind == BOSS_CTHULHU) update_cthulhu();
+    update_boss_moves();
 }
 
 static void update_player(int slot) {
@@ -3772,6 +4019,7 @@ void game_init(uint32_t seed, uint32_t random_seed, game_send_fn send) {
     g.next_event = EVENT_FIRST + rnd_below(EVENT_FIRST);
     g.ghost = -1;
     g.next_boss = BOSS_FIRST + rnd_below(BOSS_FIRST);
+    for (int k = 1; k < BOSS_COUNT; k++) brain_init(&g.boss_brain[k], BOSS_MOVES[k].count, g.seed ^ (0xB055u * (uint32_t)k));
     g.weather.ends = WEATHER_FIRST + rnd_below(WEATHER_FIRST); // começa limpo
 }
 

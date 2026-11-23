@@ -87,13 +87,18 @@ evento do mundo (sempre vem, 10 bytes):
     u8  raio
     u16 segundos que faltam
     i8  vento dx, i8 vento dy   para onde a tempestade anda (−1, 0 ou 1)
-boss (sempre vem, 13 bytes, para todos os jogadores, perto ou longe):
+boss (sempre vem, 20 bytes, para todos os jogadores, perto ou longe):
     u8  tipo            0 nenhum, 1 Megalodon, 2 Kraken, 3 Cthulhu
     u16 x, u16 y        centro do corpo
     u8  raio            o tiro acerta a até essa distância do centro
     u16 vida, u16 vida máxima   a vida é uma só para todos
     u16 segundos que faltam     para ele ir embora
-    u8  ataque          ticks do ataque que está acontecendo (investida, tentáculos, anel); 0 = nenhum
+    u8  batendo         1 enquanto um golpe está batendo (o desenho fica vermelho)
+    u8  golpe           desde a v14: 0 nenhum, 1 investida, 2 mergulho, 3 frenesi (Megalodon),
+                        4 tentáculos, 5 dash, 6 tinta, 7 redemoinho (Kraken), 8 anel, 9 chamado, 10 olhar (Cthulhu)
+    u8  etapa           0 nenhuma, 1 chegando perto, 2 avisando, 3 batendo, 4 descansando
+    u8  fase            1, ou 2 abaixo de metade da vida
+    u16 x, u16 y        onde o golpe vai bater (o cliente desenha o aviso na etapa 2)
 clima (sempre vem, 3 bytes, igual para todos):
     u8  clima           0 limpo, 1 chuva, 2 neblina
     u16 segundos até o clima mudar
@@ -357,11 +362,28 @@ Bosses e outros NPCs entram aqui como tipos novos.
 - **Vida compartilhada**: base + um tanto por jogador online na hora em que aparece. O tiro acerta a até `raio` células do centro.
 - **Prêmio**: o dinheiro é dividido pelo dano de cada um; a arma única vai para quem mais bateu (com a bolsa cheia, passa para o seguinte); quem deu pelo menos 10% do dano ganha um baú.
 
-| Boss | Vida | Raio | Prêmio | Arma única | Ataque |
+| Boss | Vida | Raio | Prêmio | Arma única | Como anda |
 | --- | --- | --- | --- | --- | --- |
-| Megalodon | 600 + 300 por jogador | 2 | $1500 | Dente | só em água funda; nada a 5 células/s atrás do barco mais perto (até 25); a 12 células dá uma investida de 2 s a 12 células/s e morde 25; descansa 4 s |
-| Kraken | 900 + 450 por jogador | 3 | $2500 | Tentáculo | parado; a cada 3 s agarra os 3 barcos mais perto (até 12 células): 12 de dano, puxa 2 células e prende por 2 s |
-| Cthulhu | 1500 + 600 por jogador | 4 | $5000 | Cajado | qualquer água, 2 células/s; a cada 5 s um anel de 8 tiros (12 de dano, alcance 16); a até 15 células o leme fica invertido |
+| Megalodon | 600 + 300 por jogador | 2 | $1500 | Dente | só em água funda, 5 células/s atrás do barco mais perto (até 25) |
+| Kraken | 900 + 450 por jogador | 3 | $2500 | Tentáculo | só em água funda; parado (só o dash o tira do lugar) |
+| Cthulhu | 1500 + 600 por jogador | 4 | $5000 | Cajado | qualquer água, 2 células/s; a até 15 células dele o leme fica invertido |
+
+**Golpes (v1.3).** Cada golpe passa por quatro etapas: chegar perto (só a investida; no máximo 4 s), **avisar** (o cliente desenha onde vai bater: dá para sair), bater e descansar. Abaixo de metade da vida o boss entra na **fase 2**: descansa 30% menos e ganha o último golpe da lista. Nunca usa o mesmo golpe 3 vezes seguidas.
+
+| Boss | Golpe | Aviso | O que faz | Descanso |
+| --- | --- | --- | --- | --- |
+| Megalodon | Investida | 0,5 s, linha até o barco | chega a 12 células, corre a 12 células/s até o ponto avisado e morde 25 quem estiver colado | 3 s |
+| Megalodon | Mergulho | 2 s, círculo que segue o barco e trava no último 0,8 s | some (tiro passa por cima) e sai no círculo: 30 em quem estiver a até 2 células | 4 s |
+| Megalodon | Frenesi (fase 2) | 0,5 s | 6 s nadando a 8 células/s, mordendo 12 a cada 1,5 s | 4 s |
+| Kraken | Tentáculos | 0,8 s, borda de 12 células | agarra os 3 barcos mais perto (até 12): 12 de dano, puxa 2 células, prende 2 s | 2,5 s |
+| Kraken | Dash | 0,8 s, linha de 10 células | dispara em linha reta (2 células por tick): 20 em cada barco no caminho | 3,5 s |
+| Kraken | Tinta | 0,6 s | 12 jatos em volta, a cada 30°: 10 de dano, alcance 14 | 3 s |
+| Kraken | Redemoinho (fase 2) | 0,6 s, borda de 18 células | 4 s puxando 1 célula por segundo quem está a até 18 células (3 de dano a cada puxão) | 5 s |
+| Cthulhu | Anel | 0,5 s | 8 tiros (12 de dano, alcance 16); cada anel gira 22,5° em relação ao anterior | 4,5 s |
+| Cthulhu | Chamado do abismo | 1 s | 2 tubarões perto do barco que ele persegue | 6 s |
+| Cthulhu | Olhar (fase 2) | 1 s, linha de 20 células | 35 em quem estiver a até 1 célula da linha | 4,5 s |
+
+**Bosses adaptativos.** Quem escolhe o golpe é um bandido ε-guloso (`brain.c`, o mesmo dos pescadores NPC), um por tipo de boss, que lembra de uma aparição para outra (até o servidor reiniciar). A nota de um golpe é 10 × o dano que ele deu (inclusive os tiros e os tubarões chamados) menos o dano que o boss levou do começo do golpe até o fim do descanso. `server/host/test_boss` mostra o que cada boss aprende contra robôs que lutam de longe e de perto.
 
 ### Clima
 

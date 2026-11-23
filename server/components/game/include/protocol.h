@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define PROTOCOL_VERSION 13
+#define PROTOCOL_VERSION 14
 #define NAME_MAX_LEN 16
 #define PASSWORD_MIN_LEN 4
 #define PASSWORD_MAX_LEN 32
@@ -88,6 +88,16 @@ enum { WEATHER_CLEAR = 0, WEATHER_RAIN = 1, WEATHER_FOG = 2 };
 enum { PRED_SHARK = 0, PRED_GHOST = 1 };
 // Bosses (no EV_BOSS_*, `espécie` é o tipo).
 enum { BOSS_NONE = 0, BOSS_MEGALODON = 1, BOSS_KRAKEN = 2, BOSS_CTHULHU = 3, BOSS_COUNT };
+// Golpes dos bosses (no bloco do boss do S_STATE, desde a v14).
+enum {
+    BMOVE_NONE = 0,
+    BMOVE_CHARGE = 1, BMOVE_DIVE = 2, BMOVE_FRENZY = 3,             // Megalodon
+    BMOVE_GRAB = 4, BMOVE_DASH = 5, BMOVE_INK = 6, BMOVE_WHIRL = 7, // Kraken
+    BMOVE_RING = 8, BMOVE_CALL = 9, BMOVE_GAZE = 10,               // Cthulhu
+};
+// Em que pé está o golpe: chegando perto do alvo, avisando (o cliente desenha
+// onde vai bater) ou batendo. Depois, descansa até o próximo.
+enum { BSTAGE_NONE = 0, BSTAGE_APPROACH = 1, BSTAGE_WARN = 2, BSTAGE_HIT = 3, BSTAGE_REST = 4 };
 // No EV_DIED, `espécie` é quem afundou: o id do jogador, KILLER_PREDATOR + tipo do bicho
 // ou KILLER_BOSS + tipo do boss.
 #define KILLER_PREDATOR 0x80

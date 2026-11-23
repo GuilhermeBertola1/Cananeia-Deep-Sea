@@ -8,7 +8,8 @@ cl /nologo /std:c11 /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /I%G%\include sim.c
 cl /nologo /std:c11 /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /I%G%\include mapa.c %G%\world.c /Fe:mapa.exe
 cl /nologo /std:c11 /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /I%G%\include test_mapa.c %G%\world.c /Fe:test_mapa.exe
 cl /nologo /std:c11 /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /I%G%\include test_brain.c %G%\brain.c /Fe:test_brain.exe
-rem O test_favors e o test_market incluem o game.c inteiro (para mexer no estado por dentro): não passe o game.c de novo.
+rem O test_favors, o test_market e o test_boss incluem o game.c inteiro (para mexer no estado por dentro): não passe o game.c de novo.
 cl /nologo /std:c11 /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /I%G%\include test_favors.c storage_mem.c password_host.c %G%\world.c %G%\chunks.c %G%\fish.c %G%\items.c %G%\boat.c %G%\weapon.c %G%\brain.c %G%\path.c /Fe:test_favors.exe
 cl /nologo /std:c11 /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /I%G%\include test_market.c storage_mem.c password_host.c %G%\world.c %G%\chunks.c %G%\fish.c %G%\items.c %G%\boat.c %G%\weapon.c %G%\brain.c %G%\path.c /Fe:test_market.exe
+cl /nologo /std:c11 /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /I%G%\include test_boss.c storage_mem.c password_host.c %G%\world.c %G%\chunks.c %G%\fish.c %G%\items.c %G%\boat.c %G%\weapon.c %G%\brain.c %G%\path.c /Fe:test_boss.exe
 popd

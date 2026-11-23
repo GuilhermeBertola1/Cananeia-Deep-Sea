@@ -35,6 +35,9 @@ COLOR_CTHULHU :: rl.Color{110, 230, 150, 255}
 // Iguais ao game.c, só para desenhar.
 KRAKEN_REACH :: 12 // alcance dos tentáculos
 CTHULHU_MADNESS_R :: 15 // raio da loucura
+MEGA_DIVE_R :: 2 // círculo do mergulho do Megalodon
+KRAKEN_WHIRL_R :: 18 // alcance do redemoinho do Kraken
+COLOR_WARN :: rl.Color{255, 80, 80, 255} // aviso de golpe
 
 // Desenho de cada boss, linha por linha, com o centro do corpo na linha do meio.
 MEGALODON_ART := [3]string{`   _/|_   `, `<o======<<`, `   '\|'   `}
@@ -311,7 +314,9 @@ draw_boss :: proc(v: View) {
 			}
 		}
 	}
-	if b.kind == BOSS_KRAKEN && b.attack > 0 {
+	draw_boss_warning(v, b)
+	if b.move == BMOVE_DIVE && b.stage == BSTAGE_WARN do return // mergulhado: só o círculo aparece
+	if b.move == BMOVE_GRAB && b.stage == BSTAGE_HIT {
 		draw_tentacle(v, b, s.x, s.y)
 		for o in s.boats[:s.boat_count] do draw_tentacle(v, b, o.x, o.y)
 	}
@@ -320,7 +325,75 @@ draw_boss :: proc(v: View) {
 	art := boss_art(b.kind)
 	top := b.y - i32(len(art) / 2)
 	for line, i in art do draw_shape(v, b.x, top + i32(i), line, color)
-	draw_label(v, b.x, top - 1, boss_name(b.kind), boss_color(b.kind))
+	name := boss_name(b.kind) if b.phase != 2 else fmt.tprintf("%s (furioso)", boss_name(b.kind))
+	draw_label(v, b.x, top - 1, name, boss_color(b.kind))
+}
+
+// Pinta a célula (x, y) de vermelho transparente: o chão de um aviso.
+@(private = "file")
+warn_cell :: proc(v: View, x, y: i32, alpha: u8) {
+	sx, sy, ok := in_view(v, x, y)
+	if !ok do return
+	rl.DrawRectangle(sx * CELL_W, sy * CELL_H, CELL_W, CELL_H, {COLOR_WARN.r, COLOR_WARN.g, COLOR_WARN.b, alpha})
+}
+
+// Aviso em linha, do boss até (tx, ty): investida, dash e olhar.
+@(private = "file")
+warn_line :: proc(v: View, x0, y0, x1, y1: i32, alpha: u8) {
+	dx, dy := x1 - x0, y1 - y0
+	steps := max(abs(dx), abs(dy), 1)
+	for i in 1 ..= steps do warn_cell(v, x0 + dx * i / steps, y0 + dy * i / steps, alpha)
+}
+
+// Aviso em círculo de raio r: cheio (mergulho) ou só a borda (alcance de um golpe em volta).
+@(private = "file")
+warn_circle :: proc(v: View, cx, cy, r: i32, filled: bool, alpha: u8) {
+	for y in cy - r ..= cy + r {
+		for x in cx - r ..= cx + r {
+			d2 := (x - cx) * (x - cx) + (y - cy) * (y - cy)
+			if d2 > r * r do continue
+			if !filled && d2 < (r - 1) * (r - 1) do continue
+			warn_cell(v, x, y, alpha)
+		}
+	}
+}
+
+// Onde o golpe vai bater, enquanto o boss avisa (piscando: dá tempo de sair),
+// e os golpes que se veem batendo (redemoinho, olhar).
+@(private = "file")
+draw_boss_warning :: proc(v: View, b: Boss) {
+	alpha: u8 = 150 if int(rl.GetTime() * 8) % 2 == 0 else 70
+	if b.stage == BSTAGE_WARN {
+		switch b.move {
+		case BMOVE_CHARGE, BMOVE_DASH, BMOVE_GAZE:
+			warn_line(v, b.x, b.y, b.tx, b.ty, alpha)
+		case BMOVE_DIVE:
+			warn_circle(v, b.tx, b.ty, MEGA_DIVE_R, true, alpha)
+		case BMOVE_GRAB:
+			warn_circle(v, b.x, b.y, KRAKEN_REACH, false, alpha)
+		case BMOVE_WHIRL:
+			warn_circle(v, b.x, b.y, KRAKEN_WHIRL_R, false, alpha)
+		case BMOVE_INK, BMOVE_RING, BMOVE_FRENZY, BMOVE_CALL:
+			warn_circle(v, b.x, b.y, b.radius + 2, false, alpha)
+		}
+	}
+	if b.stage != BSTAGE_HIT do return
+	if b.move == BMOVE_WHIRL {
+		// Uma espiral girando em volta dele.
+		for i in 0 ..< 48 {
+			ang := f64(i) * 0.45 - rl.GetTime() * 4
+			rad := f64(i) * f64(KRAKEN_WHIRL_R) / 48
+			x, y := b.x + i32(math.cos(ang) * rad), b.y + i32(math.sin(ang) * rad)
+			if sx, sy, ok := in_view(v, x, y); ok do glyph(sx, sy, '~', COLOR_KRAKEN)
+		}
+	}
+	if b.move == BMOVE_GAZE {
+		dx, dy := b.tx - b.x, b.ty - b.y
+		steps := max(abs(dx), abs(dy), 1)
+		for i in 1 ..= steps {
+			if sx, sy, ok := in_view(v, b.x + dx * i / steps, b.y + dy * i / steps); ok do glyph(sx, sy, '=', COLOR_CTHULHU)
+		}
+	}
 }
 
 // Um tentáculo do Kraken até (x, y), se estiver ao alcance. O servidor agarra

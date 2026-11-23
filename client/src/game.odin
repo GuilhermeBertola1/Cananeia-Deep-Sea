@@ -89,7 +89,11 @@ Boss :: struct {
 	radius:     i32, // o corpo: tiro a até `radius` células do centro acerta
 	hp, hp_max: int,
 	secs:       int, // segundos até ele ir embora
-	attack:     int, // ticks do ataque que está acontecendo (para desenhar)
+	attack:     int, // 1 enquanto está batendo (o desenho fica vermelho)
+	move:       u8, // BMOVE_* do golpe de agora
+	stage:      u8, // BSTAGE_*
+	phase:      int, // 1, ou 2 abaixo de metade da vida
+	tx, ty:     i32, // onde o golpe vai bater
 }
 
 // Catálogo do mascate da vila onde o barco está (vem no S_CATALOG).
@@ -1157,6 +1161,15 @@ read_state :: proc(r: ^Reader) {
 	bs.hp_max = int(read_u16(r))
 	bs.secs = int(read_u16(r))
 	bs.attack = int(read_u8(r))
+	// Desde a v14: o golpe, a etapa, a fase e onde ele vai bater.
+	bs.move = read_u8(r)
+	bs.stage = read_u8(r)
+	bs.phase = int(read_u8(r))
+	bs.tx = i32(read_u16(r))
+	bs.ty = i32(read_u16(r))
+	if r.ok && bs.phase == 2 && s.boss.phase == 1 && bs.kind == s.boss.kind {
+		add_log("%s está furioso! Golpes mais rápidos, e um golpe novo.", boss_name(bs.kind))
+	}
 	if r.ok do s.boss = bs
 
 	// Desde a v9: o clima.

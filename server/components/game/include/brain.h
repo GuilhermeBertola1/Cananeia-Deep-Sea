@@ -36,6 +36,9 @@ typedef struct {
 void brain_init(brain_t *b, int arms, uint32_t seed);
 // Escolhe o braço da próxima rodada (e guarda em b->current).
 int brain_choose(brain_t *b);
+// Igual, mas só entre os n primeiros braços (os outros ainda não valem: por
+// exemplo, o golpe da fase 2 de um boss). As médias de todos ficam guardadas.
+int brain_choose_n(brain_t *b, int n);
 // Conta quanto a rodada rendeu, para o braço b->current.
 void brain_reward(brain_t *b, int32_t reward);
 // O braço de maior média (o que ele acha melhor agora), sem sortear nada.

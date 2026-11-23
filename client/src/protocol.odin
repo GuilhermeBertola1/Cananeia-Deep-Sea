@@ -3,7 +3,7 @@ package game
 // Lado do cliente do protocolo binário (docs/protocol.md e
 // server/components/game/include/protocol.h). Little-endian, uma mensagem por frame.
 
-PROTOCOL_VERSION :: 13
+PROTOCOL_VERSION :: 14
 NAME_MAX_LEN :: 16
 PASSWORD_MIN_LEN :: 4
 PASSWORD_MAX_LEN :: 32
@@ -154,6 +154,25 @@ BOSS_NONE :: 0
 BOSS_MEGALODON :: 1
 BOSS_KRAKEN :: 2
 BOSS_CTHULHU :: 3
+
+// Golpes dos bosses (bloco do boss no S_STATE, desde a v14).
+BMOVE_NONE :: 0
+BMOVE_CHARGE :: 1 // Megalodon: investida até o ponto avisado
+BMOVE_DIVE :: 2 // Megalodon: some e sai embaixo do círculo
+BMOVE_FRENZY :: 3 // Megalodon, fase 2
+BMOVE_GRAB :: 4 // Kraken: tentáculos
+BMOVE_DASH :: 5 // Kraken: dispara em linha reta
+BMOVE_INK :: 6 // Kraken: 12 jatos de tinta em volta
+BMOVE_WHIRL :: 7 // Kraken, fase 2: redemoinho que puxa
+BMOVE_RING :: 8 // Cthulhu: anel de tiros que gira
+BMOVE_CALL :: 9 // Cthulhu: chama tubarões
+BMOVE_GAZE :: 10 // Cthulhu, fase 2: olhar em linha
+// Etapa do golpe: chegando perto, avisando (desenhar onde vai bater), batendo, descansando.
+BSTAGE_NONE :: 0
+BSTAGE_APPROACH :: 1
+BSTAGE_WARN :: 2
+BSTAGE_HIT :: 3
+BSTAGE_REST :: 4
 
 MARK_SCHOOL :: 1
 MARK_BAG :: 2

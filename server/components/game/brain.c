@@ -2,10 +2,10 @@
 #include "brain.h"
 #include <string.h>
 
-// O braço que está há mais tempo sem ser jogado.
-static int brain_oldest(const brain_t *b) {
+// O braço que está há mais tempo sem ser jogado, entre os n primeiros.
+static int brain_oldest(const brain_t *b, int n) {
     int old = 0;
-    for (int i = 1; i < b->arms; i++)
+    for (int i = 1; i < n; i++)
         if (b->last[i] < b->last[old]) old = i;
     return old;
 }
@@ -22,18 +22,23 @@ void brain_init(brain_t *b, int arms, uint32_t seed) {
     b->rng = seed ? seed : 0x2545F491u; // xorshift não pode começar em zero
 }
 
-int brain_best(const brain_t *b) {
+static int brain_best_n(const brain_t *b, int n) {
     int best = 0;
-    for (int i = 1; i < b->arms; i++)
+    for (int i = 1; i < n; i++)
         if (b->value[i] > b->value[best]) best = i;
     return best;
 }
 
-int brain_choose(brain_t *b) {
+int brain_best(const brain_t *b) { return brain_best_n(b, b->arms); }
+
+int brain_choose(brain_t *b) { return brain_choose_n(b, b->arms); }
+
+int brain_choose_n(brain_t *b, int n) {
+    if (n < 1 || n > b->arms) n = b->arms;
     b->explored = 0;
     b->round++;
     // 1) Braço que nunca foi jogado: sem nenhum número, não dá para comparar.
-    for (int i = 0; i < b->arms; i++) {
+    for (int i = 0; i < n; i++) {
         if (!b->tries[i]) {
             b->current = (uint8_t)i;
             b->last[i] = b->round;
@@ -44,10 +49,10 @@ int brain_choose(brain_t *b) {
     //    qualquer também funciona, mas pode passar muito tempo sem olhar
     //    justo o que melhorou. 3) Senão, aproveitar o melhor.
     if (brain_rnd(b) % 1000 < b->epsilon) {
-        b->current = (uint8_t)brain_oldest(b);
+        b->current = (uint8_t)brain_oldest(b, n);
         b->explored = 1;
     } else {
-        b->current = (uint8_t)brain_best(b);
+        b->current = (uint8_t)brain_best_n(b, n);
     }
     b->last[b->current] = b->round;
     // Quanto mais ele joga, menos precisa explorar (mas nunca para de vez).
