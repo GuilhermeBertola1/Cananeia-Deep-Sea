@@ -95,8 +95,9 @@ approach :: proc(v, target, step: f32) -> f32 {
 	return max(v - step, target)
 }
 
-// Chuva e neblina por cima do mapa. (ox, oy) = célula no canto da tela.
-draw_weather :: proc(ox, oy: i32) {
+// Chuva e neblina por cima do mapa. (ox, oy) = célula no canto da tela, shift = os
+// pixels que a câmera andou além dela.
+draw_weather :: proc(ox, oy: i32, shift: [2]f32) {
 	step := rl.GetFrameTime() / WEATHER_FADE
 	want_rain: f32 = 1 if s.weather == WEATHER_RAIN else 0
 	want_fog: f32 = 1 if s.weather == WEATHER_FOG else 0
@@ -105,7 +106,10 @@ draw_weather :: proc(ox, oy: i32) {
 	if fx.rain <= 0 && fx.fog <= 0 do return
 
 	size := [2]f32{f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())}
-	center := [2]f32{f32((s.x - ox) * CELL_W + CELL_W / 2), f32((s.y - oy) * CELL_H + CELL_H / 2)}
+	center := [2]f32 {
+		(s.pos.x - f32(ox)) * CELL_W - shift.x + CELL_W / 2,
+		(s.pos.y - f32(oy)) * CELL_H - shift.y + CELL_H / 2,
+	}
 	cell := [2]f32{CELL_W, CELL_H}
 	now := rl.GetTime()
 	time := f32(now - 1000 * f64(int(now / 1000)))

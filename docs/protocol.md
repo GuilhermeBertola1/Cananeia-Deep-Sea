@@ -22,7 +22,7 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | Byte | Mensagem | Conteúdo |
 | --- | --- | --- |
 | `0x01` | `C_JOIN` | `u8` versão do protocolo, `nome`, `senha`. Nome novo cria o perfil com essa senha |
-| `0x02` | `C_INPUT` | `i8` dx, `i8` dy (−1, 0 ou 1). Mandado só quando a direção muda |
+| `0x02` | `C_INPUT` | `i8` dx, `i8` dy (−1, 0 ou 1). Mandado só quando a direção muda. A proa vira para essa direção e o barco acelera; (0, 0) solta o acelerador. Ver "Movimento contínuo" |
 | `0x03` | `C_SELL` | `u8` espécie (`0xFF` = vender tudo). Só no cais do porto ou de uma vila |
 | `0x04` | `C_EQUIP` | `u8` índice na bolsa (0 a 11). Equipa no slot do tipo do item; se já estiver equipado, desequipa |
 | `0x05` | `C_DISCARD` | `u8` índice na bolsa. Joga o item fora (desequipa antes) |
@@ -38,6 +38,7 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | `0x0F` | `C_FAVOR_POST` | `u8` tipo (1 entrega, 2 escolta, 3 socorro), `u8` espécie (entrega) ou minutos (escolta, 1 a 15), `u8` quantidade (entrega, 1 a 50), `u32` recompensa em centavos (mínimo $1). Entrega e escolta só no cais; socorro só avariado no mar. Ver "Quadro de favores" |
 | `0x10` | `C_FAVOR_TAKE` | `u8` índice no quadro: aceita o favor |
 | `0x11` | `C_FAVOR_CANCEL` | `u8` índice no quadro: quem pediu cancela; quem aceitou desiste |
+| `0x12` | `C_STEER` | desde a v16: `i8` acelerador, `i8` leme (−127 a 127). Dirige como num barco de verdade, em vez das setas; vale até o próximo `C_INPUT`. Feito para robôs e RL. Ver "Movimento contínuo" |
 
 ## Servidor → cliente
 
@@ -61,7 +62,10 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 
 ```
 u32 tick
-u16 x, u16 y            sua posição
+u16 x, u16 y            sua posição (a célula)
+u8  fx, u8 fy           desde a v16: onde dentro da célula, em 1/256 (128 = no meio)
+u16 proa                desde a v16: ângulo, 0 = leste, 16384 = sul, 32768 = oeste, 49152 = norte
+u16 velocidade fina     desde a v16: em 1/16 de célula/s
 u32 dinheiro
 u16 capacidade do porão
 u8  velocidade máxima (células/s)
@@ -75,7 +79,9 @@ u16 vida, u16 vida máxima
 u8  recarga             ticks até poder atirar de novo (0 = pronto)
 u16 porão[9]            quantidade de cada espécie
 u8  jogadores online     só pessoas (os pescadores NPC não contam)
-u8  n, n × (u8 id, u16 x, u16 y, u8 visual, u8 vida%)   outros barcos a até 50 células;
+u8  n, n × (u8 id, u16 x, u16 y, u8 fx, u8 fy, u8 proa, u8 visual, u8 vida%)
+                        outros barcos a até 50 células; fx e fy como os seus (desde a v16),
+                        proa = ângulo / 256 (0 leste, 64 sul, 128 oeste, 192 norte);
                         visual = nível do casco × 16 + nível da vela
 u8  n, n × (u16 x, u16 y, u8 raio, u8 espécie)   cardumes a até 50 células
 u8  n, n × (u16 x, u16 y)                        tiros voando a até 50 células
@@ -386,6 +392,19 @@ Bosses e outros NPCs entram aqui como tipos novos.
 | Cthulhu | Olhar (fase 2) | 1 s, linha de 20 células | 35 em quem estiver a até 1 célula da linha | 4,5 s |
 
 **Bosses adaptativos.** Quem escolhe o golpe é um bandido ε-guloso (`brain.c`, o mesmo dos pescadores NPC), um por tipo de boss, que lembra de uma aparição para outra (até o servidor reiniciar). A nota de um golpe é 10 × o dano que ele deu (inclusive os tiros e os tubarões chamados) menos o dano que o boss levou do começo do golpe até o fim do descanso. `server/host/test_boss` mostra o que cada boss aprende contra robôs que lutam de longe e de perto.
+
+### Movimento contínuo
+
+Desde a v16 o barco não pula de célula em célula: a posição é guardada em 1/256 de célula e a proa é um ângulo (65536 = uma volta). As contas são todas com inteiros (uma tabela de seno de 65 valores), então a mesma semente dá exatamente o mesmo caminho.
+
+- **Por tick** (10/s): o leme gira a proa, o acelerador muda a velocidade, e o barco anda `velocidade / 10` células na direção da proa, em passos de no máximo meia célula.
+- **Leme**: com o leme todo, a proa gira 45° em 5, 4, 3, 2 ou 1 tick, conforme o nível do leme do barco. Parado, a proa vira na hora.
+- **Acelerador**: todo para a frente sobe 1 célula/s a cada tick, até a velocidade máxima do barco. Solto, o barco perde 0,5 célula/s por tick; freando todo, 1 célula/s por tick (para na metade do tempo).
+- **Pelas setas** (`C_INPUT`): o servidor vira a proa para a direção pedida (sempre pelo lado mais curto, no máximo o que o leme deixa por tick) e acelera; sem seta, solta o acelerador. Na diagonal o barco anda o mesmo que reto (antes era √2 mais rápido).
+- **Colisão**: a terra continua sendo pela célula. Se a próxima célula é terra, o barco tenta andar só no x ou só no y (desliza ao longo da costa, sem dano). Se não dá nenhum dos dois, bateu de frente: para e leva o dano de batida.
+- **Pesca andando**: uma chance a cada célula de distância percorrida, igual a antes.
+- Tempestade, reboque, morte e o puxão dos bosses continuam mexendo na célula; o barco vai para o meio dela.
+- O cliente desenha o barco entre as células e a câmera desliza com ele; os bichos e os tiros continuam por célula.
 
 ### Clima
 

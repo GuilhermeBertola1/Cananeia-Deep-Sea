@@ -3,7 +3,7 @@ package game
 // Lado do cliente do protocolo binário (docs/protocol.md e
 // server/components/game/include/protocol.h). Little-endian, uma mensagem por frame.
 
-PROTOCOL_VERSION :: 15
+PROTOCOL_VERSION :: 16
 NAME_MAX_LEN :: 16
 PASSWORD_MIN_LEN :: 4
 PASSWORD_MAX_LEN :: 32
@@ -26,6 +26,7 @@ C_WAYPOINT :: 0x0E
 C_FAVOR_POST :: 0x0F
 C_FAVOR_TAKE :: 0x10
 C_FAVOR_CANCEL :: 0x11
+C_STEER :: 0x12 // desde a v16: acelerador e leme (-127 a 127), para robôs e RL
 
 // Servidor -> cliente
 S_WELCOME :: 0x81
@@ -250,6 +251,13 @@ send_join :: proc(name, password: string) {
 
 send_input :: proc(dx, dy: i8) {
 	buf := [3]u8{C_INPUT, u8(dx), u8(dy)}
+	net_send(buf[:])
+}
+
+// Dirige pelo acelerador e pelo leme em vez das setas (vale até o próximo C_INPUT).
+// O jogo não usa: fica para os robôs e o RL, que querem comandos contínuos.
+send_steer :: proc(throttle, rudder: i8) {
+	buf := [3]u8{C_STEER, u8(throttle), u8(rudder)}
 	net_send(buf[:])
 }
 

@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define PROTOCOL_VERSION 15
+#define PROTOCOL_VERSION 16
 #define NAME_MAX_LEN 16
 #define PASSWORD_MIN_LEN 4
 #define PASSWORD_MAX_LEN 32
@@ -30,6 +30,7 @@ enum {
     C_FAVOR_POST = 0x0F,   // u8 tipo (FAVOR_*), u8 espécie (entrega) ou minutos (escolta), u8 quantidade, u32 recompensa
     C_FAVOR_TAKE = 0x10,   // u8 índice no quadro: aceita o favor
     C_FAVOR_CANCEL = 0x11, // u8 índice no quadro: cancela o seu pedido ou desiste do que aceitou
+    C_STEER = 0x12,        // desde a v16: i8 acelerador, i8 leme (-127 a 127). Para robôs e RL; vale até o próximo C_INPUT
 };
 
 // Servidor -> cliente

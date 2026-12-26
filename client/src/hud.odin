@@ -237,7 +237,7 @@ draw_hud :: proc() {
 	// Vida do barco: verde, amarela abaixo da metade, vermelha no fim.
 	life := "AVARIADO" if s.broken else fmt.tprintf("Vida %d/%d", s.hp, s.hp_max)
 	text(life, x, y, 20, COLOR_INK)
-	vel := fmt.tprintf("Vel %d/%d", s.vel, s.speed)
+	vel := fmt.tprintf("Vel %.1f/%d", f32(s.speed_q) / 16, s.speed)
 	text(vel, sw - 14 - text_width(vel, 20), y, 20, COLOR_QUIET)
 	y += 22
 	frac := f32(s.hp) / f32(max(s.hp_max, 1))

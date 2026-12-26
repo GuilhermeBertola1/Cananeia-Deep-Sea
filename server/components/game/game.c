@@ -254,12 +254,15 @@ typedef struct {
     int profile; // índice em g.profiles
     int32_t x, y;
     int8_t dx, dy;       // para onde o jogador quer ir (teclado)
-    uint8_t heading;     // para onde a proa aponta (0 a 7, ver DIR_X)
-    uint8_t turn_timer;  // ticks desde a última virada de 45°
+    int32_t px, py;      // posição contínua, em 1/256 de célula (x e y são a célula: px >> 8)
+    uint16_t angle;      // para onde a proa aponta: 0 = leste, 16384 = sul (y cresce para baixo), 65536 = volta inteira
+    uint16_t speed_q;    // velocidade agora, em 1/16 de célula/s (vel é a parte inteira)
+    uint16_t fish_dist;  // distância andada desde a última chance de pescar, em 1/256 de célula
+    int8_t throttle, rudder; // acelerador e leme do C_STEER (-127 a 127)
+    uint8_t steer_mode;  // 0 = teclado (dx, dy dizem para onde ir), 1 = C_STEER (acelerador e leme direto)
     uint8_t color;
     uint8_t speed;       // velocidade máxima, células por segundo
-    uint8_t vel;         // velocidade agora: sobe até `speed` e cai devagar
-    uint8_t move_budget; // em décimos de célula
+    uint8_t vel;         // velocidade agora em células/s (speed_q / 16): sobe até `speed` e cai devagar
     uint8_t blocked;
     uint8_t reload;
     uint8_t grabbed;    // ticks que ainda fica preso pelo Tentáculo do Kraken
@@ -1210,6 +1213,10 @@ static void send_state(int slot) {
     put_u32(&w, g.tick);
     put_u16(&w, (uint16_t)p->x);
     put_u16(&w, (uint16_t)p->y);
+    put_u8(&w, (uint8_t)(p->px & 255)); // desde a v16: onde dentro da célula (0 a 255)
+    put_u8(&w, (uint8_t)(p->py & 255));
+    put_u16(&w, p->angle);
+    put_u16(&w, p->speed_q);
     put_u32(&w, pr->money);
     put_u16(&w, p->capacity);
     put_u8(&w, p->speed);
@@ -1236,6 +1243,9 @@ static void send_state(int slot) {
         put_u8(&w, (uint8_t)i);
         put_u16(&w, (uint16_t)o->x);
         put_u16(&w, (uint16_t)o->y);
+        put_u8(&w, (uint8_t)(o->px & 255));
+        put_u8(&w, (uint8_t)(o->py & 255));
+        put_u8(&w, (uint8_t)(o->angle >> 8));
         put_u8(&w, boat_look(prof(o)));
         put_u8(&w, (uint8_t)(hp(o) * 100 / hp_max(o)));
         n++;
@@ -1466,15 +1476,63 @@ static int dir_index(int dx, int dy) {
     return -1; // parado
 }
 
-// Leme: a proa gira 45° por vez até apontar para `want`, pelo lado mais
-// curto. Leme melhor = menos ticks entre uma virada e outra.
-static void steer(player_t *p, int want) {
-    if (p->vel == 0) p->heading = (uint8_t)want; // parado, vira na hora
-    if (want == p->heading) { p->turn_timer = 0; return; }
-    if (++p->turn_timer < RUDDER_TURN_TICKS[level(prof(p), PART_RUDDER)]) return;
-    p->turn_timer = 0;
-    int diff = (want - p->heading + 8) % 8; // passos no sentido horário
-    p->heading = (uint8_t)((p->heading + (diff <= 4 ? 1 : 7)) % 8);
+// --- movimento contínuo (v1.3 passo 7b) --------------------------------------
+//
+// O barco tem posição em 1/256 de célula (px, py), proa num ângulo de 16 bits
+// e velocidade em 1/16 de célula/s. Tudo em inteiros, com uma tabela de seno,
+// para a simulação dar sempre o mesmo resultado com a mesma semente. A célula
+// (x, y) continua valendo para o resto do jogo: pesca, tiros, cais, bichos.
+
+// sen(i × 90° / 64) × 16384, de 0° a 90°.
+static const int16_t SIN_Q14[65] = {
+    0,     402,   804,   1205,  1606,  2006,  2404,  2801,  3196,  3590,  3981,  4370,  4756,
+    5139,  5520,  5897,  6270,  6639,  7005,  7366,  7723,  8076,  8423,  8765,  9102,  9434,
+    9760,  10080, 10394, 10702, 11003, 11297, 11585, 11866, 12140, 12406, 12665, 12916, 13160,
+    13395, 13623, 13842, 14053, 14256, 14449, 14635, 14811, 14978, 15137, 15286, 15426, 15557,
+    15679, 15791, 15893, 15986, 16069, 16143, 16207, 16261, 16305, 16340, 16364, 16379, 16384,
+};
+
+// Seno de um ângulo de 16 bits, × 16384 (o meio entre dois valores da tabela
+// é uma reta: erro menor que 0,01%).
+static int sin_q14(uint16_t a) {
+    int i = a >> 8, frac = a & 255, q = i >> 6, j = i & 63;
+    int v0 = q & 1 ? SIN_Q14[64 - j] : SIN_Q14[j];
+    int v1 = q & 1 ? SIN_Q14[63 - j] : SIN_Q14[j + 1];
+    int v = v0 + (v1 - v0) * frac / 256;
+    return q >= 2 ? -v : v;
+}
+static int cos_q14(uint16_t a) { return sin_q14((uint16_t)(a + 16384)); }
+
+#define ANGLE_45 8192 // 1/8 de volta
+#define SPEED_Q 16    // speed_q por célula/s
+
+// Quanto a proa gira por tick com o leme todo: o mesmo que antes (45° a
+// cada RUDDER_TURN_TICKS), só que aos pouquinhos.
+static int turn_rate(const player_t *p) {
+    return ANGLE_45 / RUDDER_TURN_TICKS[level(prof(p), PART_RUDDER)];
+}
+
+// Teclado: a proa gira até apontar para a direção `want` (0 a 7, ver DIR_X),
+// pelo lado mais curto, no máximo turn_rate por tick. Parado, vira na hora.
+static void steer_to(player_t *p, int want) {
+    uint16_t target = (uint16_t)(want * ANGLE_45);
+    if (p->speed_q == 0) { p->angle = target; return; }
+    int diff = (int16_t)(uint16_t)(target - p->angle), rate = turn_rate(p);
+    p->angle = (uint16_t)(p->angle + (diff > rate ? rate : diff < -rate ? -rate : diff));
+}
+
+// C_STEER: o leme gira a proa proporcional (leme todo = turn_rate por tick).
+static void steer_rudder(player_t *p, int rudder) {
+    p->angle = (uint16_t)(p->angle + rudder * turn_rate(p) / 127);
+}
+
+// Acelerador: todo para a frente ganha 1 célula/s por tick (como antes); solto,
+// o barco desliza e perde 1 célula/s a cada 2 ticks; para trás é freio.
+static void accelerate(player_t *p, int throttle) {
+    int v = p->speed_q, max = p->speed * SPEED_Q;
+    if (throttle > 0) v += SPEED_Q * throttle / 127;
+    else v -= SPEED_Q / 2 + (SPEED_Q / 2) * -throttle / 127;
+    p->speed_q = (uint16_t)(v < 0 ? 0 : v > max ? max : v);
 }
 
 static void upgrade(int slot, uint8_t part) {
@@ -1771,17 +1829,14 @@ static void buy(int slot, uint8_t shop, uint8_t offer) {
     else if (shop >= SHOP_VILLAGE) buy_peddler(slot, shop - SHOP_VILLAGE, offer);
 }
 
-static int try_move(player_t *p) {
-    int dx = DIR_X[p->heading], dy = DIR_Y[p->heading];
-    int nx = p->x + dx, ny = p->y + dy;
-    if (tile_is_sailable(tile(nx, ny))) {
-        p->x = nx;
-        p->y = ny;
-        return 1;
-    }
-    // Na diagonal, desliza pela costa.
-    if (dx && dy && tile_is_sailable(tile(nx, p->y))) return p->x = nx, 1;
-    if (dx && dy && tile_is_sailable(tile(p->x, ny))) return p->y = ny, 1;
+// Anda (dx, dy) em 1/256 de célula, no máximo meia célula (para não pular a
+// costa). Se a célula da frente é terra, desliza pela costa no eixo que dá.
+// Devolve 0 se bateu de frente.
+static int try_move(player_t *p, int dx, int dy) {
+    int nx = p->px + dx, ny = p->py + dy;
+    if (tile_is_sailable(tile(nx >> 8, ny >> 8))) return p->px = nx, p->py = ny, 1;
+    if (dx && tile_is_sailable(tile(nx >> 8, p->py >> 8))) return p->px = nx, 1;
+    if (dy && tile_is_sailable(tile(p->px >> 8, ny >> 8))) return p->py = ny, 1;
     return 0;
 }
 
@@ -1790,7 +1845,7 @@ static void crash(int slot) {
     int hit = p->vel >= CRASH_MIN_SPEED && !p->blocked && !at_shop(p);
     int dmg = p->vel * CRASH_DAMAGE;
     p->vel = 0;
-    p->move_budget = 0;
+    p->speed_q = 0;
     p->blocked = 1;
     if (!hit || hp(p) == 0) return;
     profile_t *pr = prof(p);
@@ -1904,7 +1959,7 @@ static void die(int slot, int killer) {
     pr->deaths++;
     pr->damage = 0;
     p->vel = 0;
-    p->move_budget = 0;
+    p->speed_q = 0;
     p->grabbed = 0;
     find_spawn(p);
     update_stats(p);
@@ -2492,7 +2547,7 @@ static void storm(int slot) {
     player_t *p = &g.players[slot];
     if (g.tick % STORM_PUSH_EVERY == 0) {
         int nx = p->x + g.event.dx, ny = p->y + g.event.dy;
-        if (tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny;
+        if (tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny, p->px += g.event.dx * 256, p->py += g.event.dy * 256;
     }
     if (g.tick % STORM_HURT_EVERY == 0 && hp(p) > 0) {
         prof(p)->damage++;
@@ -2979,32 +3034,39 @@ static void update_boss(void) {
 
 static void update_player(int slot) {
     player_t *p = &g.players[slot];
-    // Inércia: com tecla apertada acelera 1 célula/s por tick; soltou,
-    // o barco desliza e perde 1 célula/s a cada 2 ticks.
+    // Alguém pôs o barco noutra célula (cais, reboque, nascer...): a posição
+    // contínua vai para o meio dela.
+    if (p->px >> 8 != p->x || p->py >> 8 != p->y) p->px = p->x * 256 + 128, p->py = p->y * 256 + 128;
+    // Leme e acelerador. Teclado: segurando uma direção, a proa vira para ela
+    // e o barco acelera; soltou, desliza. C_STEER: acelerador e leme direto.
     // Louco pelo Cthulhu: o leme responde ao contrário.
-    int want = is_mad(p) ? dir_index(-p->dx, -p->dy) : dir_index(p->dx, p->dy);
-    if (want >= 0) {
-        steer(p, want);
-        if (p->vel < p->speed) p->vel++;
-    } else if (p->vel > 0 && g.tick % 2 == 0) {
-        p->vel--;
+    int mad = is_mad(p);
+    if (p->steer_mode) {
+        steer_rudder(p, mad ? -p->rudder : p->rudder);
+        accelerate(p, p->throttle);
+    } else {
+        int want = mad ? dir_index(-p->dx, -p->dy) : dir_index(p->dx, p->dy);
+        if (want >= 0) steer_to(p, want);
+        accelerate(p, want >= 0 ? 127 : 0);
     }
-    if (p->vel > p->speed) p->vel = p->speed; // tirou o motor, por exemplo
-    if (p->grabbed) p->grabbed--, p->vel = 0; // preso pelo Tentáculo: vira, mas não anda
-    if (p->vel > JELLY_SLOW && pred_near(p, PRED_JELLY, 1)) p->vel = JELLY_SLOW; // no meio das águas-vivas
+    if (p->grabbed) p->grabbed--, p->speed_q = 0; // preso pelo Tentáculo: vira, mas não anda
+    if (p->speed_q > JELLY_SLOW * SPEED_Q && pred_near(p, PRED_JELLY, 1)) p->speed_q = JELLY_SLOW * SPEED_Q; // no meio das águas-vivas
+    p->vel = (uint8_t)(p->speed_q / SPEED_Q);
     if (p->reload) p->reload--;
-    int moved = 0;
-    p->move_budget += p->vel; // vel células/s = vel décimos por tick
-    while (p->move_budget >= 10) {
-        p->move_budget -= 10;
-        if (!try_move(p)) {
+    // Anda speed_q / 16 células/s, em passos de até meia célula.
+    int dist = p->speed_q * 256 / SPEED_Q / TICK_HZ, moved = 0; // em 1/256 de célula neste tick
+    int cs = cos_q14(p->angle), sn = sin_q14(p->angle);
+    for (int left = dist; left > 0;) {
+        int d = left > 128 ? 128 : left;
+        left -= d;
+        if (!try_move(p, cs * d / 16384, sn * d / 16384)) {
             crash(slot);
             break;
         }
-        moved = 1;
+        moved += d;
         p->blocked = 0;
     }
-    if (p->vel == 0) p->move_budget = 0;
+    p->x = p->px >> 8, p->y = p->py >> 8;
     int in_storm = in_event(WORLD_STORM, p->x, p->y);
     if (in_storm) storm(slot);
     prof(p)->x = (uint16_t)p->x;
@@ -3019,7 +3081,10 @@ static void update_player(int slot) {
     if (in_storm) passive = passive * STORM_CATCH_PCT / 100, school = school * STORM_CATCH_PCT / 100;
     if (g.weather.kind == WEATHER_RAIN) passive = passive * RAIN_CATCH_PCT / 100, school = school * RAIN_CATCH_PCT / 100;
     if (boto_helps(p)) passive = passive * BOTO_CATCH_PCT / 100; // os botos cercam o peixe
-    if (moved && chance_permille(with_stock(passive, p->x, p->y))) {
+    // Uma chance de pescar a cada célula andada, como quando o barco pulava de célula em célula.
+    p->fish_dist = (uint16_t)(p->fish_dist + moved);
+    for (; p->fish_dist >= 256; p->fish_dist -= 256) {
+        if (!chance_permille(with_stock(passive, p->x, p->y))) continue;
         uint8_t sp = fish_roll(tile(p->x, p->y), biome_at(p->x, p->y), rnd());
         if (sp != FISH_NONE) add_fish(slot, sp, 1);
     }
@@ -3655,7 +3720,7 @@ static void npc_tow(int slot) {
     npc_t *n = npc_of(slot);
     profile_t *pr = prof(p);
     pr->money = pr->money > NPC_TOW_CENTS ? pr->money - NPC_TOW_CENTS : 0;
-    p->vel = 0, p->move_budget = 0;
+    p->vel = 0, p->speed_q = 0;
     p->x = n->home_x, p->y = n->home_y; // deixa no cais: no próximo tick ele vende e a viagem acaba
     g.npc_tows++;
     n->path.len = 0;
@@ -4287,6 +4352,13 @@ void game_receive(int slot, const uint8_t *data, size_t len) {
         if (len < 3) return;
         p->dx = (int8_t)data[1] > 0 ? 1 : (int8_t)data[1] < 0 ? -1 : 0;
         p->dy = (int8_t)data[2] > 0 ? 1 : (int8_t)data[2] < 0 ? -1 : 0;
+        p->steer_mode = 0;
+        break;
+    case C_STEER:
+        if (len < 3) return;
+        p->throttle = (int8_t)data[1] < -127 ? -127 : (int8_t)data[1];
+        p->rudder = (int8_t)data[2] < -127 ? -127 : (int8_t)data[2];
+        p->steer_mode = 1;
         break;
     case C_SELL:
         if (len < 2 || (data[1] >= FISH_COUNT && data[1] != FISH_NONE)) return;

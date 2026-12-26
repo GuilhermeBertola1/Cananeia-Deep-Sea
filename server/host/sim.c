@@ -83,16 +83,17 @@ static void on_send(int slot, const uint8_t *m, size_t len) {
         fprintf(stderr, "capitão %d recebeu S_ERROR %d\n", by_slot[slot] + 1, len > 1 ? m[1] : -1);
         break;
     case S_STATE:
-        // u8 op, u32 tick, u16 x, u16 y, u32 dinheiro, u16 capacidade, u8 speed,
-        // u8 vel, u8 flags, u16 vida, u16 vida máx, u8 recarga, u16 porão[FISH_COUNT]
-        if (len < 23 + 2 * FISH_COUNT) return;
+        // u8 op, u32 tick, u16 x, u16 y, u8 fração x, u8 fração y, u16 proa, u16 velocidade
+        // (os 6 bytes desde a v16), u32 dinheiro, u16 capacidade, u8 speed, u8 vel, u8 flags,
+        // u16 vida, u16 vida máx, u8 recarga, u16 porão[FISH_COUNT]
+        if (len < 29 + 2 * FISH_COUNT) return;
         c->x = u16(m + 5), c->y = u16(m + 7);
-        c->money = u32(m + 9);
-        c->capacity = u16(m + 13);
-        c->flags = m[17];
-        c->hp = u16(m + 18), c->hp_max = u16(m + 20);
+        c->money = u32(m + 15);
+        c->capacity = u16(m + 19);
+        c->flags = m[23];
+        c->hp = u16(m + 24), c->hp_max = u16(m + 26);
         c->hold = 0;
-        for (int i = 0; i < FISH_COUNT; i++) c->hold += u16(m + 23 + 2 * i);
+        for (int i = 0; i < FISH_COUNT; i++) c->hold += u16(m + 29 + 2 * i);
         break;
     }
 }

@@ -205,7 +205,7 @@ static void on_message(int i, const uint8_t *m, size_t len) {
         b->last_state = now;
         b->x = m[5] | m[6] << 8;
         b->y = m[7] | m[8] << 8;
-        b->flags = len > 17 ? m[17] : 0; // u8 flags depois de tick, x, y, dinheiro, capacidade, speed, vel
+        b->flags = len > 23 ? m[23] : 0; // u8 flags depois de tick, x, y, fração, proa, velocidade (v16), dinheiro, capacidade, speed, vel
         st.states++;
         st.states_min++;
         break;

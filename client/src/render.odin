@@ -99,9 +99,10 @@ render_init :: proc() {
 }
 
 // Desenha um caractere centralizado na célula (sx, sy) da tela.
-glyph :: proc(sx, sy: i32, ch: rune, color: rl.Color) {
+// off = pixels a mais, para o que fica entre duas células (os barcos).
+glyph :: proc(sx, sy: i32, ch: rune, color: rl.Color, off := [2]f32{}) {
 	w := glyph_w[ch] if ch < 256 else f32(CELL_W)
-	pos := rl.Vector2{f32(sx * CELL_W) + (f32(CELL_W) - w) / 2, f32(sy * CELL_H)}
+	pos := rl.Vector2{f32(sx * CELL_W) + (f32(CELL_W) - w) / 2, f32(sy * CELL_H)} + off
 	rl.DrawTextCodepoint(font, ch, pos, FONT_SIZE, color)
 }
 
@@ -121,25 +122,37 @@ hash2 :: proc(x, y: i32, salt: u32) -> u32 {
 
 @(private = "file")
 View :: struct {
-	cols, rows: i32,
+	cols, rows: i32, // uma a mais que cabe na tela: com a câmera deslizando, a borda não fica vazia
 	ox, oy:     i32, // célula do mundo no canto superior esquerdo
+	shift:      [2]f32, // pixels que a câmera andou além de (ox, oy), para o mundo deslizar liso
 	t:          i32, // tempo em "ticks" de 100 ms, para animar
 }
 
+// A câmera segue o barco pela posição lisa (s.pos), não pela célula: o barco fica
+// parado no meio da tela e o mundo desliza embaixo dele, pixel a pixel.
 @(private = "file")
 view :: proc() -> View {
 	cols := (rl.GetScreenWidth() - PANEL_W) / CELL_W
 	rows := rl.GetScreenHeight() / CELL_H
-	return {cols, rows, s.x - cols / 2, s.y - rows / 2, i32(rl.GetTime() * 10)}
+	cx, cy := math.floor(s.pos.x), math.floor(s.pos.y)
+	shift := [2]f32{(s.pos.x - cx) * CELL_W, (s.pos.y - cy) * CELL_H}
+	return {cols + 1, rows + 1, i32(cx) - cols / 2, i32(cy) - rows / 2, shift, i32(rl.GetTime() * 10)}
+}
+
+// Separa uma posição lisa em célula + pixels a mais (para desenhar o barco).
+@(private = "file")
+split_pos :: proc(pos: [2]f32) -> (x, y: i32, off: [2]f32) {
+	fx, fy := math.floor(pos.x), math.floor(pos.y)
+	return i32(fx), i32(fy), {(pos.x - fx) * CELL_W, (pos.y - fy) * CELL_H}
 }
 
 // Célula do mundo embaixo do mouse (ok = false com o mouse em cima do painel).
 mouse_cell :: proc() -> (x, y: i32, ok: bool) {
 	v := view()
 	m := rl.GetMousePosition()
-	if m.x < 0 || m.y < 0 do return 0, 0, false
-	sx, sy := i32(m.x) / CELL_W, i32(m.y) / CELL_H
-	if sx >= v.cols || sy >= v.rows do return 0, 0, false
+	if m.x < 0 || m.y < 0 || m.x >= f32(rl.GetScreenWidth() - PANEL_W) || m.y >= f32(rl.GetScreenHeight()) do return 0, 0, false
+	// O mundo está desenhado `shift` pixels para a esquerda e para cima.
+	sx, sy := i32((m.x + v.shift.x) / CELL_W), i32((m.y + v.shift.y) / CELL_H)
 	return v.ox + sx, v.oy + sy, true
 }
 
@@ -150,14 +163,27 @@ in_view :: proc(v: View, x, y: i32) -> (sx, sy: i32, ok: bool) {
 }
 
 draw_world :: proc() {
+	smooth_boats()
 	v := view()
+	// Câmera 2D só para deslocar tudo `shift` pixels: o código de desenho continua
+	// pensando em células inteiras, e a raylib empurra o resultado.
+	cam := rl.Camera2D {
+		offset = -v.shift,
+		zoom   = 1,
+	}
 	for layer in Layer {
-		switch layer {
-		case .Ocean:
+		if layer == .Ocean {
 			// O mar vai para uma textura e volta pela tela com o shader de água.
 			water_begin()
+			rl.BeginMode2D(cam)
 			draw_terrain(v, layer)
-			water_end(v.ox, v.oy)
+			rl.EndMode2D()
+			water_end(v.ox, v.oy, v.shift)
+			continue
+		}
+		rl.BeginMode2D(cam)
+		switch layer {
+		case .Ocean: // já foi acima
 		case .Islands:
 			draw_terrain(v, layer)
 		case .Marine_Life:
@@ -170,10 +196,13 @@ draw_world :: proc() {
 			draw_effects(v)
 		case .Sky:
 			draw_sky(v)
-			draw_weather(v.ox, v.oy)
-			draw_night(v.ox, v.oy)
 		}
+		rl.EndMode2D()
 	}
+	// Chuva, neblina e noite cobrem a tela inteira: ficam fora da câmera e
+	// recebem o shift para acertar onde estão as luzes.
+	draw_weather(v.ox, v.oy, v.shift)
+	draw_night(v.ox, v.oy, v.shift)
 }
 
 @(private = "file")
@@ -263,11 +292,11 @@ draw_schools :: proc(v: View) {
 }
 
 @(private = "file")
-draw_label :: proc(v: View, x, y: i32, str: string, color: rl.Color) {
+draw_label :: proc(v: View, x, y: i32, str: string, color: rl.Color, off := [2]f32{}) {
 	sx, sy, ok := in_view(v, x, y)
 	if !ok do return
 	w := text_width(str, 10)
-	text(str, f32(sx * CELL_W + CELL_W / 2) - w / 2, f32(sy * CELL_H + 4), 10, color)
+	text(str, f32(sx * CELL_W + CELL_W / 2) - w / 2 + off.x, f32(sy * CELL_H + 4) + off.y, 10, color)
 }
 
 // Tubarões (^, a barbatana), o navio fantasma, os botos (n, as costas
@@ -281,7 +310,7 @@ draw_predators :: proc(v: View) {
 		case PRED_GHOST:
 			// Meio transparente e pulsando devagar: é um fantasma.
 			alpha := u8(170 + 70 * math.sin(t * 2))
-			draw_boat(v, p.x, p.y, BOAT_LEVELS - 1, BOAT_LEVELS - 1, {COLOR_GHOST.r, COLOR_GHOST.g, COLOR_GHOST.b, alpha})
+			draw_boat(v, {f32(p.x), f32(p.y)}, BOAT_LEVELS - 1, BOAT_LEVELS - 1, {COLOR_GHOST.r, COLOR_GHOST.g, COLOR_GHOST.b, alpha})
 			draw_label(v, p.x, p.y - 2, "Navio fantasma", COLOR_GHOST)
 		case PRED_BOTO:
 			sx, sy := in_view(v, p.x, p.y) or_continue
@@ -425,10 +454,10 @@ draw_tentacle :: proc(v: View, b: Boss, x, y: i32) {
 
 // Barrinha de vida embaixo de um barco ou de um bicho.
 @(private = "file")
-draw_hp_bar :: proc(v: View, x, y: i32, pct: u8) {
+draw_hp_bar :: proc(v: View, x, y: i32, pct: u8, off := [2]f32{}) {
 	sx, sy, ok := in_view(v, x, y)
 	if !ok do return
-	bx, by := f32((sx - 1) * CELL_W), f32((sy + 1) * CELL_H + 2)
+	bx, by := f32((sx - 1) * CELL_W) + off.x, f32((sy + 1) * CELL_H + 2) + off.y
 	bw := f32(3 * CELL_W)
 	rl.DrawRectangleV({bx, by}, {bw, 4}, {40, 50, 66, 255})
 	rl.DrawRectangleV({bx, by}, {bw * f32(pct) / 100, 4}, {255, 107, 107, 255})
@@ -439,17 +468,19 @@ SAIL_SHAPES := [BOAT_LEVELS]string{"", "|", "/|", "/|\\", "/#\\"}
 
 // Escreve `shape` na linha y, centralizado na coluna x.
 @(private = "file")
-draw_shape :: proc(v: View, x, y: i32, shape: string, color: rl.Color) {
+draw_shape :: proc(v: View, x, y: i32, shape: string, color: rl.Color, off := [2]f32{}) {
 	left := x - i32(len(shape) / 2)
 	for ch, i in shape {
-		if sx, sy, ok := in_view(v, left + i32(i), y); ok do glyph(sx, sy, ch, color)
+		if sx, sy, ok := in_view(v, left + i32(i), y); ok do glyph(sx, sy, ch, color, off)
 	}
 }
 
+// pos = posição lisa (célula com fração), para o barco andar entre as células.
 @(private = "file")
-draw_boat :: proc(v: View, x, y: i32, hull, sail: int, color: rl.Color) {
-	draw_shape(v, x, y, HULL_SHAPES[clamp(hull, 0, BOAT_LEVELS - 1)], color)
-	draw_shape(v, x, y - 1, SAIL_SHAPES[clamp(sail, 0, BOAT_LEVELS - 1)], color)
+draw_boat :: proc(v: View, pos: [2]f32, hull, sail: int, color: rl.Color) {
+	x, y, off := split_pos(pos)
+	draw_shape(v, x, y, HULL_SHAPES[clamp(hull, 0, BOAT_LEVELS - 1)], color, off)
+	draw_shape(v, x, y - 1, SAIL_SHAPES[clamp(sail, 0, BOAT_LEVELS - 1)], color, off)
 }
 
 // Até onde (em células) aparece a estratégia em cima de um NPC.
@@ -466,26 +497,30 @@ draw_boats :: proc(v: View) {
 		p := s.players[b.id]
 		color := boat_color(p)
 		hull, sail := int(b.look >> 4), int(b.look & 0xF)
-		draw_boat(v, b.x, b.y, hull, sail, color)
-		label_y := b.y - 1
+		pos := s.boat_pos[b.id]
+		draw_boat(v, pos, hull, sail, color)
+		// Nome e vida andam junto com o barco (mesmos pixels a mais).
+		bx, by, off := split_pos(pos)
+		label_y := by - 1
 		if sail > 0 do label_y -= 1
 		if p.npc {
 			// NPC: "~ nome" na cor dele e, de perto, a estratégia da viagem.
-			draw_label(v, b.x, label_y, fmt.tprintf("~ %s", p.name), COLOR_NPC)
+			draw_label(v, bx, label_y, fmt.tprintf("~ %s", p.name), COLOR_NPC, off)
 			dx, dy := b.x - s.x, b.y - s.y
 			if dx * dx + dy * dy <= NPC_LABEL_RANGE * NPC_LABEL_RANGE && int(p.strategy) < len(NPC_STRATEGY_NAMES) {
-				draw_label(v, b.x, label_y - 1, NPC_STRATEGY_NAMES[p.strategy], COLOR_QUIET)
+				draw_label(v, bx, label_y - 1, NPC_STRATEGY_NAMES[p.strategy], COLOR_QUIET, off)
 			}
 		} else {
-			draw_label(v, b.x, label_y, p.name, rl.WHITE)
+			draw_label(v, bx, label_y, p.name, rl.WHITE, off)
 		}
 		// Barrinha de vida embaixo do barco, só quando já levou dano.
-		if b.hp_pct < 100 do draw_hp_bar(v, b.x, b.y, b.hp_pct)
+		if b.hp_pct < 100 do draw_hp_bar(v, bx, by, b.hp_pct, off)
 	}
-	sx, sy, _ := in_view(v, s.x, s.y)
+	mx, my, off := split_pos(s.pos)
+	sx, sy, _ := in_view(v, mx, my)
 	pulse := u8(60 + 40 * math.sin(rl.GetTime() * 4))
-	rl.DrawRectangle(sx * CELL_W, sy * CELL_H, CELL_W, CELL_H, {255, 209, 102, pulse})
-	draw_boat(v, s.x, s.y, s.boat_level[PART_HULL], s.boat_level[PART_SAIL], COLOR_ACCENT)
+	rl.DrawRectangleV({f32(sx * CELL_W), f32(sy * CELL_H)} + off, {CELL_W, CELL_H}, {255, 209, 102, pulse})
+	draw_boat(v, s.pos, s.boat_level[PART_HULL], s.boat_level[PART_SAIL], COLOR_ACCENT)
 }
 
 @(private = "file")
@@ -502,14 +537,15 @@ draw_effects :: proc(v: View) {
 	}
 	// Peixe pescado / dinheiro subindo do barco.
 	now := rl.GetTime()
-	sx, sy, _ := in_view(v, s.x, s.y)
+	bx, by, off := split_pos(s.pos)
+	sx, sy, _ := in_view(v, bx, by)
 	for p in s.popups {
 		age := now - p.time
 		if p.time == 0 || age > 1.6 do continue
 		alpha := u8(255 * (1 - age / 1.6))
 		w := text_width(p.text, 20)
-		x := f32(sx * CELL_W + CELL_W / 2) - w / 2
-		y := f32(sy * CELL_H) - 24 - f32(age) * 40
+		x := f32(sx * CELL_W + CELL_W / 2) - w / 2 + off.x
+		y := f32(sy * CELL_H) - 24 - f32(age) * 40 + off.y
 		text(p.text, x, y, 20, {p.color.r, p.color.g, p.color.b, alpha})
 	}
 	// Mira: um + embaixo do mouse, vermelho quando o alvo está no alcance.

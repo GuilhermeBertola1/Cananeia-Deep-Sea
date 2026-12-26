@@ -42,6 +42,8 @@ Player_Info :: struct {
 Boat :: struct {
 	id:     u8,
 	x, y:   i32,
+	fx, fy: u8, // onde dentro da célula (0 a 255; 128 = no meio)
+	angle:  u8, // proa: 0 = leste, 64 = sul, 128 = oeste, 192 = norte
 	look:   u8,
 	hp_pct: u8, // vida em %, para a barrinha em cima do barco
 }
@@ -156,6 +158,11 @@ State :: struct {
 	// eu
 	my_id:         u8,
 	x, y:          i32,
+	fx, fy:        u8, // onde dentro da célula (0 a 255; 128 = no meio)
+	angle:         u16, // proa: 0 = leste, 16384 = sul (65536 = volta inteira)
+	speed_q:       int, // velocidade em 1/16 de célula/s
+	pos:           [2]f32, // onde o barco é desenhado, em células (anda liso entre os estados)
+	boat_pos:      [MAX_PLAYERS][2]f32, // o mesmo para os outros barcos
 	money:         u32,
 	capacity:      int,
 	speed:         int,
@@ -341,6 +348,7 @@ start_offline :: proc() {
 	s.join_message = ""
 	welcome(1337)
 	s.x, s.y = DOCK_X, DOCK_Y + 2
+	s.fx, s.fy = 128, 128 // sem servidor o barco anda de célula em célula, sempre no meio
 	s.players[0].name = string(s.name_buf[:s.name_len])
 	add_log("Modo offline: sem servidor, só dá para navegar.")
 }
@@ -590,6 +598,35 @@ offline_move :: proc(dx, dy: i8) {
 }
 
 tile_at :: proc(x, y: i32) -> Tile {return chunks_tile(x, y)}
+
+// --- movimento liso -----------------------------------------------------------------
+// O servidor manda a posição 10 vezes por segundo; a tela desenha 60. Para o barco
+// não andar aos trancos, cada quadro ele anda um pedaço do caminho até onde o servidor
+// disse que está. A posição é em células com fração: 10.0 = no meio da célula 10.
+
+// Onde o servidor diz que o barco está (célula + fração, 128 = meio da célula).
+@(private = "file")
+target_pos :: proc(x, y: i32, fx, fy: u8) -> [2]f32 {
+	return {f32(x) + (f32(fx) - 128) / 256, f32(y) + (f32(fy) - 128) / 256}
+}
+
+// Chega perto do alvo: a cada quadro anda uma parte da distância que falta (mais
+// rápido quanto mais longe). Pulos grandes (morreu, foi rebocado) vão direto.
+@(private = "file")
+follow :: proc(pos: ^[2]f32, target: [2]f32, dt: f32) {
+	d := target - pos^
+	if abs(d.x) > 3 || abs(d.y) > 3 {
+		pos^ = target
+		return
+	}
+	pos^ += d * min(1, dt * 12)
+}
+
+smooth_boats :: proc() {
+	dt := rl.GetFrameTime()
+	follow(&s.pos, target_pos(s.x, s.y, s.fx, s.fy), dt)
+	for b in s.boats[:s.boat_count] do follow(&s.boat_pos[b.id], target_pos(b.x, b.y, b.fx, b.fy), dt)
+}
 
 // --- conferência do mapa ------------------------------------------------------------
 // O cliente gera o mapa sozinho (chunks.odin). Para saber se ficou igual ao do
@@ -1119,6 +1156,9 @@ read_state :: proc(r: ^Reader) {
 		s.x, s.y = x, y
 		remember_wake()
 	}
+	s.fx, s.fy = read_u8(r), read_u8(r)
+	s.angle = read_u16(r)
+	s.speed_q = int(read_u16(r))
 	s.money = read_u32(r)
 	s.capacity = int(read_u16(r))
 	s.speed = int(read_u8(r))
@@ -1141,7 +1181,9 @@ read_state :: proc(r: ^Reader) {
 	n := int(read_u8(r))
 	s.boat_count = 0
 	for _ in 0 ..< min(n, MAX_PLAYERS) {
-		b := Boat{id = read_u8(r), x = i32(read_u16(r)), y = i32(read_u16(r)), look = read_u8(r), hp_pct = read_u8(r)}
+		b := Boat{id = read_u8(r), x = i32(read_u16(r)), y = i32(read_u16(r))}
+		b.fx, b.fy, b.angle = read_u8(r), read_u8(r), read_u8(r)
+		b.look, b.hp_pct = read_u8(r), read_u8(r)
 		if !r.ok || b.id >= MAX_PLAYERS do break
 		s.boats[s.boat_count] = b
 		s.boat_count += 1
