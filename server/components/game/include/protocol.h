@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define PROTOCOL_VERSION 14
+#define PROTOCOL_VERSION 15
 #define NAME_MAX_LEN 16
 #define PASSWORD_MIN_LEN 4
 #define PASSWORD_MAX_LEN 32
@@ -85,7 +85,8 @@ enum { WORLD_NONE = 0, WORLD_STORM = 1, WORLD_SQUID = 2, WORLD_GHOST = 3 };
 // Clima, no mapa todo (no EV_WEATHER, `espécie` é o clima novo e `quantidade`, os segundos).
 enum { WEATHER_CLEAR = 0, WEATHER_RAIN = 1, WEATHER_FOG = 2 };
 // Tipos de bicho (no EV_BITTEN, EV_PREDATOR_* e somados a KILLER_PREDATOR).
-enum { PRED_SHARK = 0, PRED_GHOST = 1 };
+// Desde a v15: o boto-cinza (não ataca) e a água-viva.
+enum { PRED_SHARK = 0, PRED_GHOST = 1, PRED_BOTO = 2, PRED_JELLY = 3 };
 // Bosses (no EV_BOSS_*, `espécie` é o tipo).
 enum { BOSS_NONE = 0, BOSS_MEGALODON = 1, BOSS_KRAKEN = 2, BOSS_CTHULHU = 3, BOSS_COUNT };
 // Golpes dos bosses (no bloco do boss do S_STATE, desde a v14).

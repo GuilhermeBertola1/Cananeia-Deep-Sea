@@ -13,7 +13,9 @@ RANK_SIZE :: 10
 MAX_SHOTS :: 32
 MAX_MARKS :: 157 // cardumes (até 120 perto do barco) + bags e coroas (32) + a sereia + o forte + 3 vilas
 PEDDLER_ITEMS :: 2
-MAX_PREDATORS :: 68
+MAX_PREDATORS :: 40 // o servidor manda no máximo 40 bichos (PRED_SEND_MAX)
+BOTO_HELP :: 6 // igual ao game.c: boto a até 6 células ajuda a pescar
+BOTO_GRUDGE_SECS :: 600 // atirou num boto: eles fogem de você por 10 min
 LOOT_SLOTS :: 4
 CROWN_BOUNTY_CENTS :: 2500 // o mercenário paga $25 por coroa
 LOG_SIZE :: 6
@@ -68,7 +70,7 @@ Mark :: struct {
 
 // Tubarão ou navio fantasma perto do barco.
 Predator :: struct {
-	kind:   u8, // PRED_SHARK ou PRED_GHOST
+	kind:   u8, // PRED_SHARK, PRED_GHOST, PRED_BOTO ou PRED_JELLY
 	x, y:   i32,
 	hp_pct: u8,
 }
@@ -200,6 +202,7 @@ State :: struct {
 	mark_count:    int,
 	predators:     [MAX_PREDATORS]Predator,
 	pred_count:    int,
+	boto_grudge:   f64, // até quando os botos estão bravos com você (rl.GetTime)
 	world:         World_Event,
 	boss:          Boss,
 	rank:          [RANK_SIZE]Rank_Entry,
@@ -663,6 +666,7 @@ village_fav :: proc() -> (int, bool) {
 attacker_name :: proc(id: int) -> string {
 	if id == KILLER_PREDATOR + PRED_SHARK do return "Um tubarão"
 	if id == KILLER_PREDATOR + PRED_GHOST do return "O navio fantasma"
+	if id == KILLER_PREDATOR + PRED_JELLY do return "Uma água-viva"
 	if id == KILLER_BOSS + BOSS_MEGALODON do return "O Megalodon"
 	if id == KILLER_BOSS + BOSS_KRAKEN do return "O Kraken"
 	if id == KILLER_BOSS + BOSS_CTHULHU do return "O Cthulhu"
@@ -910,12 +914,34 @@ on_net_message :: proc(data: []u8) {
 		case EV_BITTEN:
 			play_sfx(.Hurt)
 			add_popup({255, 107, 107, 255}, "-%d vida", count)
-			add_log("Um tubarão te mordeu! -%d de vida, sobrou %d. Fuja para o raso!", count, value)
+			if species == PRED_JELLY {
+				add_log("Queimadura de água-viva! -%d de vida, sobrou %d. Saia da mancha.", count, value)
+			} else {
+				add_log("Um tubarão te mordeu! -%d de vida, sobrou %d. Fuja para o raso!", count, value)
+			}
 		case EV_PREDATOR_HIT:
 			play_sfx(.Hit)
-			what := "o navio fantasma" if species == PRED_GHOST else "o tubarão"
-			add_log("Acertou %s! -%d, sobrou %d de vida nele.", what, count, value)
+			switch species {
+			case PRED_BOTO:
+				s.boto_grudge = rl.GetTime() + BOTO_GRUDGE_SECS
+				add_log("Você acertou um boto! Os botos vão fugir de você por 10 min.")
+			case PRED_GHOST:
+				add_log("Acertou o navio fantasma! -%d, sobrou %d de vida nele.", count, value)
+			case:
+				add_log("Acertou o tubarão! -%d, sobrou %d de vida nele.", count, value)
+			}
 		case EV_PREDATOR_KILL:
+			if species == PRED_BOTO {
+				play_sfx(.Hurt)
+				s.boto_grudge = rl.GetTime() + BOTO_GRUDGE_SECS
+				add_popup({255, 107, 107, 255}, "-%s", money_text(value))
+				add_log("Você matou um boto! Multa de %s e -%d de reputação.", money_text(value), count)
+				break
+			}
+			if species == PRED_JELLY {
+				add_log("Uma água-viva a menos.")
+				break
+			}
 			play_sfx(.Coin)
 			add_popup(COLOR_ACCENT, "+%s", money_text(value))
 			if species == PRED_GHOST {

@@ -28,6 +28,8 @@ COLOR_PEDDLER :: rl.Color{120, 220, 255, 255}
 COLOR_SHARK :: rl.Color{190, 200, 214, 255}
 COLOR_NPC :: rl.Color{205, 185, 145, 255} // barco de madeira: pescador NPC
 COLOR_GHOST :: rl.Color{150, 255, 190, 255}
+COLOR_BOTO :: rl.Color{150, 175, 205, 255} // boto-cinza
+COLOR_JELLY :: rl.Color{235, 140, 255, 255}
 COLOR_MEGALODON :: rl.Color{140, 170, 200, 255}
 COLOR_KRAKEN :: rl.Color{220, 100, 170, 255}
 COLOR_CTHULHU :: rl.Color{110, 230, 150, 255}
@@ -268,17 +270,29 @@ draw_label :: proc(v: View, x, y: i32, str: string, color: rl.Color) {
 	text(str, f32(sx * CELL_W + CELL_W / 2) - w / 2, f32(sy * CELL_H + 4), 10, color)
 }
 
-// Tubarões (^, a barbatana) e o navio fantasma. A vida aparece embaixo
-// quando já levaram tiro.
+// Tubarões (^, a barbatana), o navio fantasma, os botos (n, as costas
+// saindo da água, que somem e voltam como quem respira) e as águas-vivas
+// (*, pulsando). A vida aparece embaixo quando já levaram tiro.
 @(private = "file")
 draw_predators :: proc(v: View) {
-	for p in s.predators[:s.pred_count] {
-		if p.kind == PRED_GHOST {
+	t := rl.GetTime()
+	for p, i in s.predators[:s.pred_count] {
+		switch p.kind {
+		case PRED_GHOST:
 			// Meio transparente e pulsando devagar: é um fantasma.
-			alpha := u8(170 + 70 * math.sin(rl.GetTime() * 2))
+			alpha := u8(170 + 70 * math.sin(t * 2))
 			draw_boat(v, p.x, p.y, BOAT_LEVELS - 1, BOAT_LEVELS - 1, {COLOR_GHOST.r, COLOR_GHOST.g, COLOR_GHOST.b, alpha})
 			draw_label(v, p.x, p.y - 2, "Navio fantasma", COLOR_GHOST)
-		} else {
+		case PRED_BOTO:
+			sx, sy := in_view(v, p.x, p.y) or_continue
+			// Cada boto sobe para respirar num tempo diferente.
+			ch: rune = 'n' if math.sin(t * 1.5 + f64(i) * 1.7) > -0.6 else '~'
+			glyph(sx, sy, ch, COLOR_BOTO)
+		case PRED_JELLY:
+			sx, sy := in_view(v, p.x, p.y) or_continue
+			alpha := u8(150 + 90 * math.sin(t * 3 + f64(i)))
+			glyph(sx, sy, '*', {COLOR_JELLY.r, COLOR_JELLY.g, COLOR_JELLY.b, alpha})
+		case:
 			sx, sy := in_view(v, p.x, p.y) or_continue
 			glyph(sx, sy, '^', COLOR_SHARK)
 		}

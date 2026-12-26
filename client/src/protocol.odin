@@ -3,7 +3,7 @@ package game
 // Lado do cliente do protocolo binário (docs/protocol.md e
 // server/components/game/include/protocol.h). Little-endian, uma mensagem por frame.
 
-PROTOCOL_VERSION :: 14
+PROTOCOL_VERSION :: 15
 NAME_MAX_LEN :: 16
 PASSWORD_MIN_LEN :: 4
 PASSWORD_MAX_LEN :: 32
@@ -139,6 +139,8 @@ KILLER_PREDATOR :: 0x80
 KILLER_BOSS :: 0xA0
 PRED_SHARK :: 0
 PRED_GHOST :: 1
+PRED_BOTO :: 2 // desde a v15: não ataca, ajuda a pescar
+PRED_JELLY :: 3 // desde a v15: água-viva
 
 WORLD_NONE :: 0
 WORLD_STORM :: 1

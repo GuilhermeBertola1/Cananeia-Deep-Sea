@@ -1,0 +1,219 @@
+// Teste do boto-cinza e da água-viva (passo 7 da v1.3): inclui o game.c
+// inteiro para pôr os bichos onde quiser e olhar o estado por dentro.
+// Cada caso imprime OK ou FALHOU; no fim, "PASSOU" se todos passaram.
+//
+//   test_mobs
+#include <stdio.h>
+#include "../components/game/game.c"
+
+static int fails;
+static int stings, boto_fines; // eventos que chegaram para o robô
+
+static void on_send(int slot, const uint8_t *m, size_t len) {
+    if (slot < 0 || len < 3 || m[0] != S_EVENT) return;
+    if (m[1] == EV_BITTEN && m[2] == PRED_JELLY) stings++;
+    if (m[1] == EV_PREDATOR_KILL && m[2] == PRED_BOTO) boto_fines++;
+}
+
+static void check(int ok, const char *what) {
+    printf("%s %s\n", ok ? "OK     " : "FALHOU ", what);
+    if (!ok) fails++;
+}
+
+static int join_as(const char *name) {
+    int slot = game_connect();
+    uint8_t m[64];
+    size_t nl = strlen(name), p = 0;
+    m[p++] = C_JOIN, m[p++] = PROTOCOL_VERSION, m[p++] = (uint8_t)nl;
+    memcpy(m + p, name, nl), p += nl;
+    m[p++] = 8;
+    memcpy(m + p, "senha123", 8), p += 8;
+    game_receive(slot, m, p);
+    return slot;
+}
+
+static void clear_predators(void) {
+    for (int i = 0; i < MAX_PREDATORS; i++) g.predators[i].alive = 0;
+    g.next_shark = g.tick + 999999; // nada nasce sozinho enquanto o caso roda
+}
+
+static void ticks(int n) {
+    for (int i = 0; i < n; i++) game_tick();
+}
+
+// Uma célula de água funda no bioma pedido, com água funda em volta (para os
+// bichos terem onde nadar), em quadrados cada vez maiores em volta do porto.
+// Começa longe dele: o que nasceu perto do porto some quando o barco vai para lá.
+static int find_biome(uint8_t biome, int *ox, int *oy) {
+    for (int r = DESPAWN_RANGE + SPAWN_RANGE + 10; r < 4000; r += 7)
+        for (int k = -r; k <= r; k += 9)
+            for (int side = 0; side < 4; side++) {
+                int x = PORT_X + (side == 0 ? -r : side == 1 ? r : k), y = PORT_Y + (side == 2 ? -r : side == 3 ? r : k);
+                if (biome_at(x, y) != biome || in_safe_zone(x, y)) continue;
+                int ok = 1;
+                for (int dy = -6; dy <= 6 && ok; dy++)
+                    for (int dx = -6; dx <= 6 && ok; dx++) ok = tile(x + dx, y + dy) == TILE_DEEP;
+                if (ok) return *ox = x, *oy = y, 1;
+            }
+    return 0;
+}
+
+static void put_boat(player_t *p, int x, int y) {
+    p->x = x, p->y = y, p->vel = 0, p->dx = p->dy = 0, p->boto_grudge = 0;
+    prof(p)->damage = 0;
+    update_stats(p);
+}
+
+static int count_kind(uint8_t kind) {
+    int n = 0;
+    for (int i = 0; i < MAX_PREDATORS; i++) n += g.predators[i].alive && g.predators[i].kind == kind;
+    return n;
+}
+
+int main(void) {
+    game_init(1337, 42, on_send);
+    int slot = join_as("robo1");
+    player_t *p = &g.players[slot];
+    g.next_boss = 999999, g.next_event = 999999; // boss e eventos não atrapalham
+    int ox = 0, oy = 0;
+    check(find_biome(BIOME_OPEN, &ox, &oy), "achou mar aberto para o teste");
+
+    // --- nascer conforme o bioma ---
+    // No porto (Baía): botos, nada de água-viva. No mar aberto: água-viva, nada de boto.
+    clear_predators();
+    put_boat(p, PORT_X, PORT_Y);
+    g.next_shark = g.tick;
+    ticks(SHARK_RESPAWN * 4 + 1);
+    check(count_kind(PRED_BOTO) >= 2, "na Baía nascem botos");
+    check(count_kind(PRED_JELLY) == 0, "na Baía não tem água-viva");
+    int boto_water = 1;
+    for (int i = 0; i < MAX_PREDATORS; i++)
+        if (g.predators[i].alive && g.predators[i].kind == PRED_BOTO) boto_water &= tile_is_water(tile(g.predators[i].x, g.predators[i].y));
+    check(boto_water, "todo boto está na água");
+
+    put_boat(p, ox, oy);
+    ticks(TICK_HZ + 1); // os botos da Baía ficam longe e somem
+    check(count_kind(PRED_BOTO) == 0, "longe de todo mundo, os botos somem");
+    g.next_shark = g.tick;
+    ticks(SHARK_RESPAWN * 2 + 1);
+    int jellies = count_kind(PRED_JELLY);
+    check(jellies >= JELLY_BLOOM_MIN, "no mar aberto nasce mancha de água-viva");
+    check(count_kind(PRED_BOTO) == 0, "no mar aberto não nasce boto");
+
+    // --- boto ---
+    clear_predators();
+    put_boat(p, ox, oy);
+    int b = spawn_pred(PRED_BOTO, ox + 10, oy);
+    ticks(5 * TICK_HZ);
+    check(g.predators[b].alive && !far_from(g.predators[b].x, g.predators[b].y, p->x, p->y, BOTO_KEEP + 2),
+          "o boto vem nadar perto do barco");
+    check(boto_helps(p), "boto perto: a pesca andando rende mais");
+
+    // Barco fraco com boto perto não é presa; sem boto, é.
+    prof(p)->damage = (uint16_t)(hp_max(p) - 50);
+    update_stats(p);
+    check(!is_prey(p), "barco fraco com boto do lado: tubarão não caça");
+    g.predators[b].alive = 0;
+    check(is_prey(p), "sem o boto: vira presa");
+    put_boat(p, ox, oy);
+
+    // Pesca: mesma semente, mesmo caminho, com e sem boto. Com boto sai mais peixe.
+    int caught[2];
+    for (int with = 0; with < 2; with++) {
+        clear_predators();
+        put_boat(p, ox, oy);
+        for (int i = 0; i < FISH_COUNT; i++) prof(p)->hold[i] = 0;
+        for (int i = 0; i < MAX_SCHOOLS; i++) g.schools[i].alive = 0;
+        g.rng = 12345;
+        int s = with ? spawn_pred(PRED_BOTO, ox, oy) : -1;
+        int total = 0;
+        for (int t = 0; t < 12000; t++) {
+            p->dx = (t / 40) % 2 ? 1 : -1, p->dy = 0; // vai e volta
+            if (s >= 0) g.predators[s].x = p->x, g.predators[s].y = p->y + 2; // o boto acompanha
+            for (int i = 0; i < MAX_SCHOOLS; i++) g.schools[i].alive = 0; // só a pesca andando
+            game_tick();
+            for (int i = 0; i < FISH_COUNT; i++) total += prof(p)->hold[i], prof(p)->hold[i] = 0;
+            stock_cell_t *c = stock_find(p->x, p->y, 0);
+            if (c) c->stock = STOCK_MAX; // o estoque não acaba no meio do teste
+        }
+        caught[with] = total;
+    }
+    p->dx = 0;
+    printf("        pesca andando em 20 min: %d peixes sem boto, %d com boto\n", caught[0], caught[1]);
+    check(caught[1] * 100 > caught[0] * 130, "com boto pesca bem mais (perto de +50%)");
+
+    // Tiro no boto: os botos fogem e ficam bravos; matar dá multa e tira reputação.
+    clear_predators();
+    put_boat(p, ox, oy);
+    b = spawn_pred(PRED_BOTO, ox + 2, oy);
+    g.predators[b].target = (int8_t)slot;
+    shot_t sh = {.alive = 1, .owner = (uint8_t)slot, .damage = 10, .fx = FX_NONE};
+    hit_predator(&g.predators[b], &sh);
+    check(g.predators[b].alive && g.predators[b].hp == BOTO_HP - 10, "o boto levou o tiro");
+    check(p->boto_grudge > g.tick && !boto_helps(p), "quem atira fica malvisto: boto não ajuda mais");
+    int d0 = cheb(g.predators[b].x - p->x, g.predators[b].y - p->y);
+    ticks(3 * TICK_HZ);
+    check(cheb(g.predators[b].x - p->x, g.predators[b].y - p->y) > d0 + 5, "o boto foge de quem atirou");
+    ticks(BOTO_FLEE + 2 * TICK_HZ);
+    check(g.predators[b].target != slot, "depois de fugir, não segue mais o atirador");
+
+    prof(p)->money = 50000;
+    int rep = prof(p)->reputation;
+    sh.damage = 100;
+    hit_predator(&g.predators[b], &sh);
+    check(!g.predators[b].alive, "o boto morreu");
+    check(prof(p)->money == 50000 - BOTO_FINE_CENTS, "matar um boto: $100 de multa");
+    check(prof(p)->reputation == rep - BOTO_FINE_REP, "e -2 de reputação");
+    check(boto_fines == 1, "o atirador fica sabendo da multa");
+    prof(p)->money = 3000;
+    b = spawn_pred(PRED_BOTO, ox + 2, oy);
+    hit_predator(&g.predators[b], &sh);
+    check(prof(p)->money == 0, "sem dinheiro para a multa toda: paga o que tem");
+
+    // --- água-viva ---
+    clear_predators();
+    put_boat(p, ox, oy);
+    int j = spawn_pred(PRED_JELLY, ox + 1, oy);
+    g.predators[j].expires = 0;
+    int hp0 = hp(p);
+    stings = 0;
+    p->dx = 1; // tenta andar para a frente, com ela sempre na proa
+    int max_vel = 0;
+    for (int t = 0; t < 25; t++) {
+        g.predators[j].x = p->x + 1, g.predators[j].y = p->y;
+        game_tick();
+        if (t > 0 && p->vel > max_vel) max_vel = p->vel;
+    }
+    p->dx = 0;
+    check(max_vel <= JELLY_SLOW, "encostado na água-viva, o barco fica lento");
+    check(stings >= 2, "a água-viva queima de novo a cada 1 s");
+    check(hp(p) == hp0 - stings * JELLY_STING, "cada queimadura tira 3 de vida");
+
+    clear_predators();
+    put_boat(p, ox, oy);
+    j = spawn_pred(PRED_JELLY, ox + 20, oy);
+    g.predators[j].expires = 0, g.predators[j].heading = 2; // DIR 2 = leste
+    int jx = g.predators[j].x, jy = g.predators[j].y;
+    ticks(JELLY_DRIFT_EVERY * 3 + 1);
+    check(g.predators[j].x != jx || g.predators[j].y != jy, "a água-viva boia sozinha");
+    check(iabs(g.predators[j].x - jx) <= 4 && iabs(g.predators[j].y - jy) <= 4, "devagar: 1 célula a cada 3 s");
+    g.predators[j].expires = g.tick + 5;
+    ticks(6);
+    check(!g.predators[j].alive, "a mancha some no fim da vida");
+
+    j = spawn_pred(PRED_JELLY, ox + 3, oy);
+    sh.damage = 10;
+    hit_predator(&g.predators[j], &sh);
+    check(!g.predators[j].alive, "um tiro mata a água-viva");
+
+    // Na zona segura do porto, água-viva não queima ninguém (nem nasce lá).
+    clear_predators();
+    put_boat(p, PORT_X, PORT_Y);
+    j = spawn_pred(PRED_JELLY, PORT_X + 1, PORT_Y);
+    hp0 = hp(p);
+    ticks(2 * TICK_HZ);
+    check(hp(p) == hp0, "no porto (zona segura), água-viva não queima");
+
+    printf(fails ? "\nFALHOU (%d)\n" : "\nPASSOU\n", fails);
+    return fails ? 1 : 0;
+}

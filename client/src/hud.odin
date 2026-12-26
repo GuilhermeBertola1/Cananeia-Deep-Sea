@@ -118,7 +118,13 @@ draw_map_at :: proc(v: ^Map_View, sx, sy, size: f32) {
 		rl.DrawCircleLinesV(center, max(3, f32(s.world.radius) * k), world_color(s.world.kind))
 	}
 	for p in s.predators[:s.pred_count] {
-		dot(x, y, k, p.x, p.y, max(1, k), COLOR_GHOST if p.kind == PRED_GHOST else COLOR_SHARK)
+		color := COLOR_SHARK
+		switch p.kind {
+		case PRED_GHOST: color = COLOR_GHOST
+		case PRED_BOTO: color = COLOR_BOTO
+		case PRED_JELLY: color = COLOR_JELLY
+		}
+		dot(x, y, k, p.x, p.y, max(1, k), color)
 	}
 	// Boss: um quadrado grande piscando, para todo mundo achar.
 	if s.boss.kind != BOSS_NONE && int(rl.GetTime() * 4) % 2 == 0 {
@@ -286,6 +292,15 @@ draw_hud :: proc() {
 		dir, dist := compass(s.boss.x, s.boss.y)
 		secs := s.boss.secs
 		text(fmt.tprintf("Boss %s (%d:%02d): %d %s", boss_name(s.boss.kind), secs / 60, secs % 60, dist, dir), x, y, 10, boss_color(s.boss.kind))
+		y += 14
+	}
+	// Botos por perto ajudando na pesca (ou fugindo, se você atirou num).
+	if boto_near() {
+		if rl.GetTime() < s.boto_grudge {
+			text("Botos por perto, mas fogem de você", x, y, 10, COLOR_BOTO)
+		} else {
+			text("Botos ajudando na pesca: +50%", x, y, 10, COLOR_BOTO)
+		}
 		y += 14
 	}
 	// Favor: o que você aceitou (para onde ir) ou o seu pedido (como está).
@@ -948,4 +963,13 @@ draw_join :: proc() {
 
 	server := fmt.tprintf("Servidor: %s", s.url) if s.url != "" else "Sem servidor (versão desktop): modo offline"
 	text(server, 12, f32(sh) - 22, 10, COLOR_QUIET)
+}
+
+// Tem boto a até BOTO_HELP células do barco?
+@(private = "file")
+boto_near :: proc() -> bool {
+	for p in s.predators[:s.pred_count] {
+		if p.kind == PRED_BOTO && abs(p.x - s.x) <= BOTO_HELP && abs(p.y - s.y) <= BOTO_HELP do return true
+	}
+	return false
 }

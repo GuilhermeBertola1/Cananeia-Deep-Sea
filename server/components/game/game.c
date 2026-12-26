@@ -63,7 +63,8 @@
 
 // Tubarões: rondam o mar fundo e caçam barcos fracos. Não entram no raso
 // nem nas zonas seguras, então a costa é um refúgio.
-#define MAX_PREDATORS 68          // até 8 tubarões por barco (no Abismo) com 8 barcos, mais o navio fantasma
+#define MAX_PREDATORS 224 // por barco: até 8 tubarões, uns 6 botos ou 2 manchas de água-viva; 8 barcos, mais o navio fantasma
+#define PRED_SEND_MAX 40  // no S_STATE vão no máximo 40 bichos, para a mensagem caber em `out`
 #define SHARK_RESPAWN (15 * TICK_HZ) // a cada 15 s, um tubarão novo em cada barco que tiver menos
 #define SHARK_HP 40
 #define SHARK_BITE 8              // dano de cada mordida
@@ -73,6 +74,34 @@
 #define SHARK_SPEED_WANDER 3      // células por segundo, passeando
 #define SHARK_SPEED_CHASE 7       // e caçando: o barco de fábrica faz 5
 #define SHARK_BOUNTY_CENTS 1500   // $15 por tubarão afundado
+// Boto-cinza (v1.3): vive em grupo na Baía, no Mangue e no Arquipélago, e
+// entra em qualquer água, até no porto. Não ataca: segue o barco mais perto,
+// cerca o peixe (a pesca andando rende BOTO_CATCH_PCT) e espanta tubarão.
+// Quem atira num boto fica malvisto pelos botos (eles fogem dele); quem mata
+// um paga multa e perde reputação.
+#define BOTO_HP 30
+#define BOTO_SENSE 12             // de quantas células ele vê um barco
+#define BOTO_KEEP 3               // e chega até essa distância dele
+#define BOTO_HELP 6               // boto a até 6 células ajuda a pescar
+#define BOTO_CATCH_PCT 150        // pesca andando +50%
+#define BOTO_GUARD 6              // tubarão não caça barco com boto a até 6 células
+#define BOTO_SPEED 6              // células por segundo
+#define BOTO_FLEE (5 * TICK_HZ)   // levou tiro: foge por 5 s
+#define BOTO_GRUDGE (10 * 60 * TICK_HZ) // e os botos evitam o atirador por 10 min
+#define BOTO_FINE_CENTS 10000     // matar um boto: $100 de multa
+#define BOTO_FINE_REP 2           // e -2 de reputação
+// Água-viva: em manchas de 6 a 10 no Arquipélago, no Mar aberto, no Recife
+// e no Abismo. Não caça: boia devagar (com o vento, dentro da tempestade) e
+// some depois de uns minutos. Quem encosta leva queimadura e fica lento.
+#define JELLY_HP 5
+#define JELLY_STING 3                   // dano da queimadura
+#define JELLY_STING_EVERY TICK_HZ       // cada água-viva queima no máximo 1 vez por segundo
+#define JELLY_SLOW 2                    // encostado numa, o barco anda no máximo 2 células/s
+#define JELLY_DRIFT_EVERY (3 * TICK_HZ) // boia 1 célula a cada 3 s
+#define JELLY_LIFE (4 * 60 * TICK_HZ)   // a mancha dura 4 a 5 min
+#define JELLY_BLOOM_MIN 6
+#define JELLY_BLOOM_MAX 10
+#define JELLY_BLOOM_R 4                 // raio da mancha
 // Eventos do mundo: de tempos em tempos acontece um, anunciado para todos.
 #define EVENT_FIRST (2 * 60 * TICK_HZ) // o primeiro vem entre 2 e 4 min
 #define EVENT_GAP (4 * 60 * TICK_HZ)   // depois, um a cada 4 a 8 min
@@ -239,6 +268,7 @@ typedef struct {
     int16_t stats[STAT_COUNT];
     int16_t market; // balcão dos preços que o jogador recebeu por último (ver market_near)
     uint8_t ai;     // 1 = pescador NPC: sem conexão, quem aperta as "teclas" é npc_think()
+    uint32_t boto_grudge; // até esse tick os botos fogem dele (atirou num boto)
 } player_t;
 
 typedef struct {
@@ -285,6 +315,7 @@ typedef struct {
     uint8_t bite;        // ticks até poder morder de novo
     uint8_t grabbed;     // ticks que ainda fica preso pelo Tentáculo
     uint8_t summoned;    // chamado pelo Cthulhu: a mordida conta como golpe dele
+    uint32_t expires;    // água-viva: tick em que a mancha some (0 = não some sozinho)
 } predator_t;
 
 // O evento do mundo que está acontecendo agora (só um por vez).
@@ -699,6 +730,13 @@ static const uint8_t BIOME_SCHOOL_PCT[BIOME_COUNT] = {
 static const uint8_t BIOME_SHARKS[BIOME_COUNT] = {
     [BIOME_BAY] = 2, [BIOME_MANGROVE] = 3, [BIOME_ISLANDS] = 4,
     [BIOME_OPEN] = 6, [BIOME_REEF] = 5, [BIOME_ABYSS] = 8,
+};
+// Botos por bolha e manchas de água-viva por bolha.
+static const uint8_t BIOME_BOTOS[BIOME_COUNT] = {
+    [BIOME_BAY] = 4, [BIOME_MANGROVE] = 6, [BIOME_ISLANDS] = 3,
+};
+static const uint8_t BIOME_JELLY_BLOOMS[BIOME_COUNT] = {
+    [BIOME_ISLANDS] = 1, [BIOME_OPEN] = 2, [BIOME_REEF] = 2, [BIOME_ABYSS] = 1,
 };
 
 // (x, y) está na bolha do barco?
@@ -1155,6 +1193,15 @@ static int visible(int x, int y, const player_t *p) {
 
 static int is_mad(const player_t *p); // na seção dos bosses
 
+static int pred_hp_max(uint8_t kind) {
+    switch (kind) {
+    case PRED_GHOST: return GHOST_HP;
+    case PRED_BOTO: return BOTO_HP;
+    case PRED_JELLY: return JELLY_HP;
+    default: return SHARK_HP;
+    }
+}
+
 static void send_state(int slot) {
     const player_t *p = &g.players[slot];
     const profile_t *pr = prof(p);
@@ -1227,10 +1274,10 @@ static void send_state(int slot) {
     count_at = w.len;
     put_u8(&w, 0);
     n = 0;
-    for (int i = 0; i < MAX_PREDATORS; i++) {
+    for (int i = 0; i < MAX_PREDATORS && n < PRED_SEND_MAX; i++) {
         const predator_t *pd = &g.predators[i];
         if (!pd->alive || !visible(pd->x, pd->y, p)) continue;
-        int max = pd->kind == PRED_GHOST ? GHOST_HP : SHARK_HP;
+        int max = pred_hp_max(pd->kind);
         put_u8(&w, pd->kind);
         put_u16(&w, (uint16_t)pd->x);
         put_u16(&w, (uint16_t)pd->y);
@@ -1934,24 +1981,41 @@ static void update_drops(void) {
     if (changed) send_marks(-1);
 }
 
+static void boto_shot(int shooter); // na seção dos predadores
+static int in_event(uint8_t kind, int x, int y); // na seção dos eventos do mundo
+
 // Tiro num bicho. Quem afunda um tubarão leva a recompensa; o prêmio do
 // navio fantasma é dividido em update_world, por isso aqui só se anota o dano.
+// Tiro em boto deixa os botos bravos com o atirador; matar um dá multa.
 static void hit_predator(predator_t *pd, const shot_t *sh) {
     int shooter = g.players[sh->owner].state == SLOT_PLAYING ? sh->owner : -1;
     pd->hp = (int16_t)(pd->hp - sh->damage);
     if (sh->fx == FX_LEECH) leech(shooter, sh->damage);
     if (sh->fx == FX_GRAB) pd->grabbed = GRAB_TICKS;
     if (pd->kind == PRED_GHOST && shooter >= 0) g.ghost_dmg[shooter] += sh->damage;
+    if (pd->kind == PRED_BOTO && shooter >= 0) boto_shot(shooter);
     if (pd->hp > 0) {
         if (shooter >= 0) send_event(shooter, EV_PREDATOR_HIT, pd->kind, sh->damage, (uint32_t)pd->hp);
         return;
     }
     pd->alive = 0;
-    if (shooter < 0 || pd->kind != PRED_SHARK) return;
+    if (shooter < 0) return;
     profile_t *pr = prof(&g.players[shooter]);
-    pr->money += SHARK_BOUNTY_CENTS;
-    send_event(shooter, EV_PREDATOR_KILL, pd->kind, 0, SHARK_BOUNTY_CENTS);
-    send_rank(-1);
+    if (pd->kind == PRED_SHARK) {
+        pr->money += SHARK_BOUNTY_CENTS;
+        send_event(shooter, EV_PREDATOR_KILL, pd->kind, 0, SHARK_BOUNTY_CENTS);
+        send_rank(-1);
+    } else if (pd->kind == PRED_BOTO) {
+        // A multa sai do que ele tem (não fica devendo). No EV_PREDATOR_KILL
+        // do boto, `valor` é a multa e `quantidade` a reputação perdida.
+        uint32_t fine = pr->money < BOTO_FINE_CENTS ? pr->money : BOTO_FINE_CENTS;
+        pr->money -= fine;
+        pr->reputation = (int16_t)(pr->reputation - BOTO_FINE_REP);
+        send_event(shooter, EV_PREDATOR_KILL, pd->kind, BOTO_FINE_REP, fine);
+        send_rank(-1);
+    } else if (pd->kind == PRED_JELLY) {
+        send_event(shooter, EV_PREDATOR_KILL, pd->kind, 0, 0);
+    }
 }
 
 static int hit_boss(const shot_t *sh, int cx, int cy);
@@ -1988,17 +2052,34 @@ static void update_shots(void) {
 
 // --- predadores ---------------------------------------------------------------
 
-// O tubarão não entra no raso; o navio fantasma vai em qualquer água.
-// Nenhum dos dois entra em zona segura.
+// O tubarão e a água-viva não entram no raso; o navio fantasma vai em
+// qualquer água. Nenhum deles entra em zona segura. O boto vai em qualquer
+// água, até no porto: ele não faz mal a ninguém.
 static int pred_water(const predator_t *pd, int x, int y) {
     tile_t t = tile(x, y);
-    int ok = pd->kind == PRED_SHARK ? t == TILE_DEEP || t == TILE_WATER : tile_is_water(t);
+    if (pd->kind == PRED_BOTO) return tile_is_water(t);
+    int ok = pd->kind == PRED_GHOST ? tile_is_water(t) : t == TILE_DEEP || t == TILE_WATER;
     return ok && !in_safe_zone(x, y);
 }
 
-// Presa: barco no jogo, com pouca vida e fora da zona segura.
+// Tem um bicho desse tipo a até `r` células do barco?
+static int pred_near(const player_t *p, uint8_t kind, int r) {
+    for (int i = 0; i < MAX_PREDATORS; i++) {
+        const predator_t *pd = &g.predators[i];
+        if (pd->alive && pd->kind == kind && iabs(pd->x - p->x) <= r && iabs(pd->y - p->y) <= r) return 1;
+    }
+    return 0;
+}
+
+// O boto ajuda quem não atirou em boto.
+static int boto_helps(const player_t *p) {
+    return p->boto_grudge <= g.tick && pred_near(p, PRED_BOTO, BOTO_HELP);
+}
+
+// Presa: barco no jogo, com pouca vida, fora da zona segura e sem boto por perto.
 static int is_prey(const player_t *p) {
-    return p->state == SLOT_PLAYING && hp(p) < SHARK_WEAK_HP && !in_safe_zone(p->x, p->y);
+    return p->state == SLOT_PLAYING && hp(p) < SHARK_WEAK_HP && !in_safe_zone(p->x, p->y) &&
+           !pred_near(p, PRED_BOTO, BOTO_GUARD);
 }
 
 // Um passo de uma célula; na diagonal, desliza pela beira como o barco.
@@ -2010,32 +2091,150 @@ static int pred_step(predator_t *pd, int dx, int dy) {
     return 0;
 }
 
-// Um tubarão novo na bolha do barco p. Devolve a vaga, ou -1.
-static int spawn_shark(const player_t *p) {
+// Um bicho novo em (x, y), numa vaga livre. Devolve a vaga, ou -1.
+static int spawn_pred(uint8_t kind, int x, int y) {
     for (int i = 0; i < MAX_PREDATORS; i++) {
         predator_t *pd = &g.predators[i];
         if (pd->alive) continue;
-        for (int tries = 0; tries < 200; tries++) {
-            int x, y;
-            cell_near(p->x, p->y, &x, &y);
-            if (tile(x, y) != TILE_DEEP || !far_from(x, y, PORT_X, PORT_Y, 50) || in_safe_zone(x, y)) continue;
-            *pd = (predator_t){.alive = 1, .kind = PRED_SHARK, .x = x, .y = y, .hp = SHARK_HP,
-                               .target = -1, .heading = (uint8_t)rnd_below(8)};
-            return i;
-        }
-        return -1;
+        *pd = (predator_t){.alive = 1, .kind = kind, .x = x, .y = y, .hp = (int16_t)pred_hp_max(kind),
+                           .target = -1, .heading = (uint8_t)rnd_below(8)};
+        return i;
     }
     return -1;
 }
 
-static void bite(int slot, const predator_t *pd) {
+static int has_free_pred(void) {
+    for (int i = 0; i < MAX_PREDATORS; i++)
+        if (!g.predators[i].alive) return 1;
+    return 0;
+}
+
+// Um tubarão novo na bolha do barco p. Devolve a vaga, ou -1.
+static int spawn_shark(const player_t *p) {
+    if (!has_free_pred()) return -1;
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (tile(x, y) != TILE_DEEP || !far_from(x, y, PORT_X, PORT_Y, 50) || in_safe_zone(x, y)) continue;
+        return spawn_pred(PRED_SHARK, x, y);
+    }
+    return -1;
+}
+
+// Um grupo de 2 ou 3 botos na bolha do barco p, em água normal ou rasa.
+static void spawn_botos(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        tile_t t = tile(x, y);
+        if (t != TILE_WATER && t != TILE_SHALLOW) continue;
+        int n = 2 + (int)rnd_below(2);
+        for (int k = 0; k < n; k++) spawn_pred(PRED_BOTO, x, y); // nascem juntos e se espalham nadando
+        return;
+    }
+}
+
+// Uma mancha de água-viva na bolha do barco p, em água funda, longe do porto.
+// Todas boiam para o mesmo lado (`heading` igual).
+static void spawn_jelly_bloom(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (tile(x, y) != TILE_DEEP || !far_from(x, y, PORT_X, PORT_Y, 80) || in_safe_zone(x, y)) continue;
+        if (!far_from(x, y, p->x, p->y, VIEW_RADIUS + JELLY_BLOOM_R + 1)) continue; // nada nasce na tela
+        int n = JELLY_BLOOM_MIN + (int)rnd_below(JELLY_BLOOM_MAX - JELLY_BLOOM_MIN + 1);
+        uint8_t heading = (uint8_t)rnd_below(8);
+        uint32_t expires = g.tick + JELLY_LIFE + rnd_below(60 * TICK_HZ);
+        for (int k = 0; k < n * 3 && n > 0; k++) { // tenta 3x por água-viva achar água em volta
+            int jx = x + (int)rnd_below(2 * JELLY_BLOOM_R + 1) - JELLY_BLOOM_R;
+            int jy = y + (int)rnd_below(2 * JELLY_BLOOM_R + 1) - JELLY_BLOOM_R;
+            tile_t t = tile(jx, jy);
+            if ((t != TILE_DEEP && t != TILE_WATER) || in_safe_zone(jx, jy)) continue;
+            int s = spawn_pred(PRED_JELLY, jx, jy);
+            if (s < 0) return;
+            g.predators[s].heading = heading, g.predators[s].expires = expires;
+            n--;
+        }
+        return;
+    }
+}
+
+// Mordida de tubarão ou queimadura de água-viva.
+static void bite(int slot, const predator_t *pd, int damage) {
     player_t *p = &g.players[slot];
     profile_t *pr = prof(p);
-    pr->damage = (uint16_t)(pr->damage + SHARK_BITE > hp_max(p) ? hp_max(p) : pr->damage + SHARK_BITE);
+    pr->damage = (uint16_t)(pr->damage + damage > hp_max(p) ? hp_max(p) : pr->damage + damage);
     update_stats(p);
-    if (pd->summoned && g.boss.kind) g.boss.dealt += SHARK_BITE;
-    send_event(slot, EV_BITTEN, pd->kind, SHARK_BITE, (uint32_t)hp(p));
+    if (pd->summoned && g.boss.kind) g.boss.dealt += (uint32_t)damage;
+    send_event(slot, EV_BITTEN, pd->kind, (uint16_t)damage, (uint32_t)hp(p));
     if (hp(p) == 0) die(slot, KILLER_PREDATOR + pd->kind);
+}
+
+// Alguém atirou num boto: os botos ficam bravos com ele, e os que estavam
+// seguindo o barco dele fogem (`bite` serve de tempo de fuga no boto).
+static void boto_shot(int shooter) {
+    g.players[shooter].boto_grudge = g.tick + BOTO_GRUDGE;
+    for (int i = 0; i < MAX_PREDATORS; i++) {
+        predator_t *pd = &g.predators[i];
+        if (pd->alive && pd->kind == PRED_BOTO && !far_from(pd->x, pd->y, g.players[shooter].x, g.players[shooter].y, BOTO_SENSE * 2))
+            pd->target = (int8_t)shooter, pd->bite = BOTO_FLEE;
+    }
+}
+
+// Boto: segue de perto o barco mais perto (que não atirou em boto), ou foge
+// de quem atirou. Sem barco por perto, passeia.
+static void update_boto(predator_t *pd) {
+    int fleeing = pd->bite > 0;
+    if (pd->target >= 0 && !fleeing) {
+        const player_t *t = &g.players[pd->target];
+        if (t->state != SLOT_PLAYING || t->boto_grudge > g.tick || far_from(t->x, t->y, pd->x, pd->y, BOTO_SENSE * 2))
+            pd->target = -1;
+    }
+    if (pd->target >= 0 && fleeing && g.players[pd->target].state != SLOT_PLAYING) pd->target = -1;
+    if (pd->target < 0 && g.tick % TICK_HZ == 0) {
+        int64_t best = BOTO_SENSE * BOTO_SENSE + 1;
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *p = &g.players[t];
+            int dx = p->x - pd->x, dy = p->y - pd->y;
+            if (p->state == SLOT_PLAYING && p->boto_grudge <= g.tick && dist2(dx, dy) < best)
+                best = dist2(dx, dy), pd->target = (int8_t)t;
+        }
+    }
+    const player_t *boat = pd->target >= 0 ? &g.players[pd->target] : 0;
+    pd->move_budget += fleeing ? BOTO_SPEED + 2 : BOTO_SPEED;
+    while (pd->move_budget >= 10) {
+        pd->move_budget -= 10;
+        int dx = boat ? (boat->x > pd->x) - (boat->x < pd->x) : 0, dy = boat ? (boat->y > pd->y) - (boat->y < pd->y) : 0;
+        if (boat && fleeing) {
+            if (!pred_step(pd, -dx, -dy)) pred_step(pd, DIR_X[pd->heading], DIR_Y[pd->heading]);
+        } else if (boat && far_from(boat->x, boat->y, pd->x, pd->y, BOTO_KEEP + 1)) {
+            pred_step(pd, dx, dy);
+        } else if (rnd_below(3) == 0 && !pred_step(pd, DIR_X[pd->heading], DIR_Y[pd->heading])) {
+            pd->heading = (uint8_t)rnd_below(8); // brincando em volta do barco, ou passeando
+        } else if (rnd_below(8) == 0) {
+            pd->heading = (uint8_t)rnd_below(8);
+        }
+    }
+}
+
+// Água-viva: boia, queima quem encosta e some no fim da mancha.
+static void update_jelly(predator_t *pd, int i) {
+    if (pd->expires && g.tick >= pd->expires) { pd->alive = 0; return; }
+    // Boia junto com a mancha. Na tempestade, vai com o vento.
+    if ((g.tick + (uint32_t)i) % JELLY_DRIFT_EVERY == 0) {
+        int dx = DIR_X[pd->heading], dy = DIR_Y[pd->heading];
+        if (in_event(WORLD_STORM, pd->x, pd->y)) dx = g.event.dx, dy = g.event.dy;
+        pred_step(pd, dx, dy);
+    }
+    if (pd->bite) return;
+    for (int t = 0; t < MAX_PLAYERS; t++) {
+        const player_t *p = &g.players[t];
+        if (p->state != SLOT_PLAYING || hp(p) == 0 || in_safe_zone(p->x, p->y)) continue;
+        if (iabs(p->x - pd->x) > 1 || iabs(p->y - pd->y) > 1) continue;
+        pd->bite = JELLY_STING_EVERY;
+        bite(t, pd, JELLY_STING);
+        return;
+    }
 }
 
 // Navio fantasma: chega perto do barco mais próximo (forte ou fraco) e atira.
@@ -2081,6 +2280,8 @@ static void update_predators(void) {
         if (pd->kind == PRED_GHOST) { update_ghost(pd); continue; }
         // Ficou longe de todo mundo: some, e a vaga nasce de novo perto de alguém.
         if (g.tick % TICK_HZ == 0 && far_from_boats(pd->x, pd->y)) { pd->alive = 0; continue; }
+        if (pd->kind == PRED_BOTO) { update_boto(pd); continue; }
+        if (pd->kind == PRED_JELLY) { update_jelly(pd, i); continue; }
         // A presa escapa se consertou o barco, entrou na zona segura ou fugiu longe.
         if (pd->target >= 0) {
             const player_t *t = &g.players[pd->target];
@@ -2109,22 +2310,26 @@ static void update_predators(void) {
         }
         if (prey && !pd->bite && iabs(prey->x - pd->x) <= 1 && iabs(prey->y - pd->y) <= 1) {
             pd->bite = SHARK_BITE_EVERY;
-            bite(pd->target, pd);
+            bite(pd->target, pd, SHARK_BITE);
         }
     }
-    // A cada SHARK_RESPAWN, cada barco com menos tubarões na bolha do que o
-    // bioma dele pede (BIOME_SHARKS) ganha mais um.
+    // A cada SHARK_RESPAWN, cada barco com menos bichos na bolha do que o
+    // bioma dele pede ganha mais: um tubarão (BIOME_SHARKS), um grupo de
+    // botos (BIOME_BOTOS) e uma mancha de água-viva (BIOME_JELLY_BLOOMS).
     if (g.tick >= g.next_shark) {
         g.next_shark = g.tick + SHARK_RESPAWN;
         for (int t = 0; t < MAX_PLAYERS; t++) {
             const player_t *p = &g.players[t];
             if (!is_human(p)) continue;
-            int n = 0;
+            int n[4] = {0};
             for (int i = 0; i < MAX_PREDATORS; i++) {
                 const predator_t *pd = &g.predators[i];
-                n += pd->alive && pd->kind == PRED_SHARK && in_bubble(p, pd->x, pd->y);
+                if (pd->alive && pd->kind < 4 && in_bubble(p, pd->x, pd->y)) n[pd->kind]++;
             }
-            if (n < BIOME_SHARKS[biome_at(p->x, p->y)]) spawn_shark(p);
+            uint8_t biome = biome_at(p->x, p->y);
+            if (n[PRED_SHARK] < BIOME_SHARKS[biome]) spawn_shark(p);
+            if (n[PRED_BOTO] + 2 <= BIOME_BOTOS[biome]) spawn_botos(p);
+            if (n[PRED_JELLY] < BIOME_JELLY_BLOOMS[biome] * JELLY_BLOOM_MIN) spawn_jelly_bloom(p);
         }
     }
 }
@@ -2786,6 +2991,7 @@ static void update_player(int slot) {
     }
     if (p->vel > p->speed) p->vel = p->speed; // tirou o motor, por exemplo
     if (p->grabbed) p->grabbed--, p->vel = 0; // preso pelo Tentáculo: vira, mas não anda
+    if (p->vel > JELLY_SLOW && pred_near(p, PRED_JELLY, 1)) p->vel = JELLY_SLOW; // no meio das águas-vivas
     if (p->reload) p->reload--;
     int moved = 0;
     p->move_budget += p->vel; // vel células/s = vel décimos por tick
@@ -2812,6 +3018,7 @@ static void update_player(int slot) {
     uint32_t school = (uint32_t)(SCHOOL_CATCH_PCT * 10 * (100 + production) / 100);
     if (in_storm) passive = passive * STORM_CATCH_PCT / 100, school = school * STORM_CATCH_PCT / 100;
     if (g.weather.kind == WEATHER_RAIN) passive = passive * RAIN_CATCH_PCT / 100, school = school * RAIN_CATCH_PCT / 100;
+    if (boto_helps(p)) passive = passive * BOTO_CATCH_PCT / 100; // os botos cercam o peixe
     if (moved && chance_permille(with_stock(passive, p->x, p->y))) {
         uint8_t sp = fish_roll(tile(p->x, p->y), biome_at(p->x, p->y), rnd());
         if (sp != FISH_NONE) add_fish(slot, sp, 1);
@@ -3421,8 +3628,10 @@ static int npc_should_return(int slot, const npc_t *n) {
     // adianta (vende nada, não conserta e sai de novo): pesca devagar até encher.
     int missing = hp_max(p) - hp(p);
     if (hp(p) * 100 < hp_max(p) * NPC_HURT_PCT && prof(p)->money >= (uint32_t)missing * REPAIR_CENTS_PER_HP) return 1;
-    for (int i = 0; i < MAX_PREDATORS; i++)
-        if (g.predators[i].alive && g.predators[i].target == slot) return 1;
+    for (int i = 0; i < MAX_PREDATORS; i++) { // caçado (boto seguindo não é caça)
+        const predator_t *pd = &g.predators[i];
+        if (pd->alive && pd->target == slot && (pd->kind == PRED_SHARK || pd->kind == PRED_GHOST)) return 1;
+    }
     return g.boss.kind && g.boss.target == slot;
 }
 
@@ -3458,7 +3667,29 @@ static void npc_tow(int slot) {
     n->phase = NPC_RETURNING, n->shop = home;
 }
 
+// Água-viva a até 2 células: o NPC vira para o lado contrário. Depois o
+// caminho se ajeita sozinho (npc_follow recalcula quando precisa).
+static void npc_dodge_jelly(player_t *p) {
+    int sx = 0, sy = 0, any = 0;
+    for (int i = 0; i < MAX_PREDATORS; i++) {
+        const predator_t *pd = &g.predators[i];
+        if (!pd->alive || pd->kind != PRED_JELLY || cheb(pd->x - p->x, pd->y - p->y) > 2) continue;
+        sx += (p->x > pd->x) - (p->x < pd->x), sy += (p->y > pd->y) - (p->y < pd->y), any = 1;
+    }
+    if (!any) return;
+    int dx = (sx > 0) - (sx < 0), dy = (sy > 0) - (sy < 0);
+    if (!dx && !dy) dx = -p->dx, dy = -p->dy; // bem no meio delas: volta por onde veio
+    if (tile_is_sailable(tile(p->x + dx, p->y + dy))) p->dx = (int8_t)dx, p->dy = (int8_t)dy;
+}
+
+static void npc_think_trip(int slot);
+
 static void npc_think(int slot) {
+    npc_think_trip(slot);
+    if (g.players[slot].state == SLOT_PLAYING) npc_dodge_jelly(&g.players[slot]);
+}
+
+static void npc_think_trip(int slot) {
     player_t *p = &g.players[slot];
     npc_t *n = npc_of(slot);
     if (g.tick - n->trip_start > NPC_TRIP_TIME && g.tick % TICK_HZ == 0 && n->phase == NPC_RETURNING) {

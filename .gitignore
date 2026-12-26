@@ -13,6 +13,7 @@ server/host/test_brain
 server/host/test_favors
 server/host/test_market
 server/host/test_boss
+server/host/test_mobs
 *.bmp
 *.exe
 *.obj
