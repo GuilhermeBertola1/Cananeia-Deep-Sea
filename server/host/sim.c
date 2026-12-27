@@ -201,7 +201,9 @@ static void csv_header(FILE *f) {
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",melhor_%s", STRATEGY[i]);
     for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",procura_porto_%s", SPECIES[sp].name);
     for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",procura_min_%s,procura_max_%s", SPECIES[sp].name, SPECIES[sp].name);
-    fprintf(f, ",diferenca_vizinhos,diferenca_longe\n");
+    fprintf(f, ",diferenca_vizinhos,diferenca_longe");
+    fprintf(f, ",piratas,pirata_cacadas,pirata_afundaram,piratas_afundados,pirata_melhor");
+    fprintf(f, ",pirata_media_rico,pirata_media_fraco,pirata_media_sozinho\n");
 }
 
 // Dinheiro em reais com 2 casas, para abrir direto numa planilha.
@@ -216,7 +218,11 @@ static void csv_row(FILE *f, int minute, const game_stats_t *s) {
     for (int i = 0; i < NPC_STRATEGIES; i++) fprintf(f, ",%d", s->npc_best[i]);
     for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",%d", s->demand_port[sp]);
     for (int sp = 0; sp < FISH_COUNT; sp++) fprintf(f, ",%d,%d", s->demand_min[sp], s->demand_max[sp]);
-    fprintf(f, ",%.1f,%.1f\n", s->demand_gap_near / 10.0, s->demand_gap_far / 10.0);
+    fprintf(f, ",%.1f,%.1f", s->demand_gap_near / 10.0, s->demand_gap_far / 10.0);
+    // pirata_melhor: 0 rico, 1 fraco, 2 sozinho. As médias em reais por caçada.
+    fprintf(f, ",%d,%u,%u,%u,%d", s->pirates, s->pirate_hunts, s->pirate_kills, s->pirates_sunk, s->pirate_best);
+    for (int k = 0; k < PIRATE_ARMS; k++) fprintf(f, ",%.2f", s->pirate_value[k] / 100.0);
+    fprintf(f, "\n");
 }
 
 int main(int argc, char **argv) {

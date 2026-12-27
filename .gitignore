@@ -15,6 +15,7 @@ server/host/test_market
 server/host/test_boss
 server/host/test_mobs
 server/host/test_steer
+server/host/test_pirates
 *.bmp
 *.exe
 *.obj

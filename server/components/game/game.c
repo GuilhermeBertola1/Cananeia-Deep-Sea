@@ -492,6 +492,14 @@ typedef struct {
     int32_t home_x, home_y; // cais de casa: o do porto ou o de uma vila
     uint8_t villager;       // 1 = mora numa vila (vai embora quando ninguém está perto)
     path_t path;
+    // Só do pirata (passo 9). Ver "piratas".
+    uint8_t pirate;         // 1 = pirata: não pesca nem vende, caça barcos
+    uint8_t arm;            // como escolheu a presa desta caçada (PIRATE_RICH...)
+    int8_t prey;            // slot do barco que está caçando (-1 = nenhum)
+    uint32_t hunt_start;    // tick em que a caçada começou
+    uint64_t loot_start;    // quanto o porão valia (no porto) no começo da caçada
+    uint16_t dmg_start;     // e quanta avaria tinha
+    int32_t bag_x, bag_y;   // onde afundou a presa: vai pegar a bag dela
 } npc_t;
 
 // Um favor do quadro (ver "quadro de favores"). kind = 0: gaveta vazia.
@@ -543,6 +551,10 @@ static struct {
     npc_t npcs[NPC_MAX];             // o cérebro e o plano de cada NPC (slot HUMAN_SLOTS + i)
     uint32_t npc_trips, npc_deaths, npc_tows, npc_left;
     int npc_per_village; // game_village_npcs
+    brain_t pirate_brain; // um cérebro só para todos os piratas: o que um aprende, os outros sabem
+    uint32_t next_pirate; // quando pode nascer o próximo pirata
+    uint8_t pirate_names; // quantos piratas já nasceram (para variar o nome)
+    uint32_t pirate_hunts, pirate_kills, pirates_sunk; // para a simulação
     int fixed_demand;    // game_adaptive_market(0): volta a deriva por sorteio da v1.2
     favor_t favors[FAVOR_MAX];
     int favors_dirty; // mudou algo: manda o S_FAVORS no fim do tick
@@ -551,8 +563,11 @@ static struct {
     uint64_t earned; // e quanto pagaram, em centavos
 } g;
 
-static void npc_died(int slot); // na seção dos pescadores NPC
+static void npc_died(int slot, int killer); // na seção dos pescadores NPC
 static void npc_think(int slot);
+static int is_pirate(int slot); // na seção dos piratas
+static void pirate_sank(int pirate, int x, int y);
+static void pirate_pick_up(int slot);
 static void favor_try_deliver(int slot);  // quadro de favores (mais abaixo)
 static void favor_poster_died(int profile);
 static void favor_post(int slot, uint8_t kind, uint8_t a, uint8_t count, uint32_t reward);
@@ -1022,8 +1037,10 @@ static void write_player_info(writer_t *w, int id) {
     put_u8(w, S_PLAYER);
     put_u8(w, (uint8_t)id);
     put_u8(w, p->color);
-    put_u8(w, p->ai ? 1 : 0);
-    put_u8(w, p->ai ? (uint8_t)npc_of(id)->brain.current : 0);
+    // Tipo: 0 gente, 1 pescador NPC, 2 pirata (desde a v18). No pirata, a
+    // "estratégia" é como ele escolhe a presa (PIRATE_RICH...).
+    put_u8(w, is_pirate(id) ? 2 : p->ai ? 1 : 0);
+    put_u8(w, is_pirate(id) ? npc_of(id)->arm : p->ai ? (uint8_t)npc_of(id)->brain.current : 0);
     put_name(w, prof(p)->name);
 }
 
@@ -1995,6 +2012,7 @@ static void drop_loot(int x, int y, const loot_t *loot, int npc) {
 static void die(int slot, int killer) {
     player_t *p = &g.players[slot];
     profile_t *pr = prof(p);
+    int at_x = p->x, at_y = p->y; // onde afundou (o barco vai para o porto logo abaixo)
     loot_t bag = {.kind = LOOT_BAG, .owner = (uint8_t)p->profile};
     int fish = 0;
     for (int i = 0; i < FISH_COUNT; i++) fish += bag.fish[i] = pr->hold[i];
@@ -2017,12 +2035,13 @@ static void die(int slot, int killer) {
     save(p);
     send_event(slot, EV_DIED, (uint8_t)killer, (uint16_t)fish, 0);
     send_inventory(slot);
-    if (p->ai) npc_died(slot);
+    if (p->ai) npc_died(slot, killer);
     else favor_poster_died(p->profile);
 
     if (killer >= 0 && killer < MAX_PLAYERS && g.players[killer].state == SLOT_PLAYING) {
         prof(&g.players[killer])->kills++;
         send_event(killer, EV_KILL, (uint8_t)slot, 0, 0);
+        if (is_pirate(killer)) pirate_sank(killer, at_x, at_y); // o pirata vai pegar a bag
     }
     send_marks(-1);
 }
@@ -3355,6 +3374,7 @@ static void update_player(int slot) {
     prof(p)->y = (uint16_t)p->y;
     prof(p)->map_version = MAP_VERSION;
     if (!p->ai) pick_up(slot); // NPC não recolhe bag nem coroa
+    else if (is_pirate(slot)) pirate_pick_up(slot); // o pirata recolhe, e fica com os peixes
 
     // Produção = % a mais na chance de pescar. +50 de produção: 6% vira 9%.
     int production = p->stats[STAT_PRODUCTION] > -100 ? p->stats[STAT_PRODUCTION] : -100;
@@ -3363,6 +3383,7 @@ static void update_player(int slot) {
     if (in_storm) passive = passive * STORM_CATCH_PCT / 100, school = school * STORM_CATCH_PCT / 100;
     if (g.weather.kind == WEATHER_RAIN) passive = passive * RAIN_CATCH_PCT / 100, school = school * RAIN_CATCH_PCT / 100;
     if (boto_helps(p)) passive = passive * BOTO_CATCH_PCT / 100; // os botos cercam o peixe
+    if (is_pirate(slot)) passive = school = 0; // pirata não pesca: o porão dele é só de saque
     // Uma chance de pescar a cada célula andada, como quando o barco pulava de célula em célula.
     p->fish_dist = (uint16_t)(p->fish_dist + moved);
     for (; p->fish_dist >= 256; p->fish_dist -= 256) {
@@ -3958,8 +3979,15 @@ static void npc_place_home(player_t *p, const npc_t *n) {
     p->x = x, p->y = y;
 }
 
+static void pirate_died(int slot, int killer);
+
 // Afundou: o jogo já pôs o barco no porto; quem mora numa vila volta para ela.
-static void npc_died(int slot) {
+// O pirata não volta: sai do mar (ver pirate_died).
+static void npc_died(int slot, int killer) {
+    if (is_pirate(slot)) {
+        pirate_died(slot, killer);
+        return;
+    }
     g.npc_deaths++;
     if (npc_of(slot)->villager) npc_place_home(&g.players[slot], npc_of(slot));
     npc_end_trip(slot);
@@ -3979,6 +4007,8 @@ static int npc_should_return(int slot, const npc_t *n) {
         const predator_t *pd = &g.predators[i];
         if (pd->alive && pd->target == slot && pd->kind != PRED_BOTO && pd->kind != PRED_JELLY && pd->mode != PMODE_FLEE) return 1;
     }
+    for (int i = HUMAN_SLOTS; i < MAX_PLAYERS; i++) // caçado por um pirata
+        if (is_pirate(i) && npc_of(i)->prey == slot) return 1;
     return g.boss.kind && g.boss.target == slot;
 }
 
@@ -4030,8 +4060,13 @@ static void npc_dodge_jelly(player_t *p) {
 }
 
 static void npc_think_trip(int slot);
+static void pirate_think(int slot);
 
 static void npc_think(int slot) {
+    if (is_pirate(slot)) {
+        pirate_think(slot);
+        return;
+    }
     npc_think_trip(slot);
     if (g.players[slot].state == SLOT_PLAYING) npc_dodge_jelly(&g.players[slot]);
 }
@@ -4189,6 +4224,327 @@ int game_add_npcs(int count) {
 void game_village_npcs(int n) { g.npc_per_village = clamp_int(n, 0, NPC_MAX); }
 
 void game_adaptive_market(int on) { g.fixed_demand = !on; }
+
+// --- piratas -------------------------------------------------------------------
+//
+// O pirata é um barco de verdade, igual ao pescador NPC (player_t com ai = 1,
+// num slot de NPC): anda com o mesmo leme, toma tiro, mordida e bate na costa.
+// Não pesca nem vende. Tem um canhão e caça barcos (gente ou pescador NPC).
+//
+// Uma caçada = escolher a presa, ir atrás, atirar e, se afundar a presa,
+// pegar a bag dela. Duas camadas, como no NPC:
+//   - o cérebro (brain.c) escolhe COMO escolher a presa: a mais rica, a mais
+//     fraca ou a mais sozinha. No fim da caçada recebe o lucro: o que entrou
+//     no porão menos o conserto da avaria que levou (e menos um tanto, se o
+//     pirata afundou). Um cérebro só para todos os piratas, que fica entre
+//     um pirata e outro: a irmandade aprende junto.
+//   - as regras abaixo EXECUTAM a caçada. Essas não aprendem.
+// Ferido, o pirata foge e some no horizonte. Afundado, larga a bag (o porão,
+// com o saque) e o porto paga a recompensa para quem afundou.
+
+#define PIRATE_MAX 4                      // piratas no mar ao mesmo tempo
+#define PIRATE_FIRST (5 * 60 * TICK_HZ)   // o primeiro só depois de 5 min de servidor
+#define PIRATE_RESPAWN (2 * 60 * TICK_HZ) // depois, no máximo um novo a cada 2 min
+#define PIRATE_MIN_PORT 120               // só aparece para quem está a 120 células ou mais do porto
+#define PIRATE_NEAR 200                   // e que não tem outro pirata a até 200 células
+#define PIRATE_SPAWN_MIN 60               // nasce entre 60 e 100 células desse barco (fora da tela)
+#define PIRATE_SPAWN_MAX 100
+#define PIRATE_SENSE 40                   // de quantas células vê uma presa
+#define PIRATE_KEEP 8                     // chega até 8 células e fica rodeando, atirando (o canhão alcança 18)
+#define PIRATE_HUNT_TIME (2 * 60 * TICK_HZ) // 2 min sem afundar: desiste
+#define PIRATE_LOOT_TIME (30 * TICK_HZ)     // 30 s para pegar a bag
+#define PIRATE_FLEE_PCT 30                // com menos de 30% da vida, foge
+#define PIRATE_LEAVE 120                  // fugindo, some quando não tem gente a até 120 células
+#define PIRATE_GONE 500                   // ninguém a até 500: vai embora
+#define PIRATE_BOUNTY_CENTS 8000          // $80 para quem afundar um
+#define PIRATE_DEATH_COST 20000           // afundar "custa" $200 na recompensa da caçada
+#define PIRATE_CARGO_MIN 5                // peixes de saque no porão quando nasce
+#define PIRATE_CARGO_MAX 20
+
+// Fases da caçada (no npc_t.phase do pirata).
+enum { PIRATE_PROWL = 0, PIRATE_HUNT, PIRATE_LOOT, PIRATE_FLEE };
+
+static const char *PIRATE_NAMES[] = {
+    "Barba Ruiva", "Ze Caolho", "Dona Bala", "Cap. Ferrugem",
+    "Maria Polvora", "Tonho Gancho", "Perna de Pau", "Sete Facas",
+};
+#define PIRATE_NAME_COUNT (int)(sizeof PIRATE_NAMES / sizeof PIRATE_NAMES[0])
+
+static int is_pirate(int slot) {
+    return slot >= HUMAN_SLOTS && slot < MAX_PLAYERS && g.players[slot].state == SLOT_PLAYING && g.players[slot].ai &&
+           npc_of(slot)->pirate;
+}
+
+// Quanto o porão vale no porto, para o lucro da caçada.
+static uint64_t pirate_loot(const player_t *p) { return hold_value(p, 0); }
+
+// A nota da presa `t` para o jeito `arm` (maior = melhor presa).
+static int64_t pirate_score(int arm, int t) {
+    const player_t *q = &g.players[t];
+    if (arm == PIRATE_RICH) return (int64_t)prof(q)->money + (int64_t)pirate_loot(q);
+    if (arm == PIRATE_WEAK) return -hp(q);
+    // Sozinho: a distância até o outro barco mais perto dele (sem contar piratas).
+    int near = 999;
+    for (int o = 0; o < MAX_PLAYERS; o++) {
+        const player_t *r = &g.players[o];
+        if (o == t || r->state != SLOT_PLAYING || is_pirate(o)) continue;
+        int d = cheb(r->x - q->x, r->y - q->y);
+        if (d < near) near = d;
+    }
+    return near;
+}
+
+// A presa do jeito `arm` entre os barcos a até PIRATE_SENSE (-1 = nenhuma).
+static int pirate_pick(const player_t *p, int arm) {
+    int best = -1;
+    int64_t best_score = 0;
+    for (int t = 0; t < MAX_PLAYERS; t++) {
+        const player_t *q = &g.players[t];
+        if (q == p || is_pirate(t) || !attackable(q) || cheb(q->x - p->x, q->y - p->y) > PIRATE_SENSE) continue;
+        int64_t s = pirate_score(arm, t);
+        if (best < 0 || s > best_score) best = t, best_score = s;
+    }
+    return best;
+}
+
+// Tem presa à vista? (qualquer jeito serve para saber se tem)
+static int pirate_sees_prey(const player_t *p) { return pirate_pick(p, PIRATE_WEAK) >= 0; }
+
+static void pirate_start_hunt(int slot) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    n->arm = (uint8_t)brain_choose(&g.pirate_brain);
+    n->prey = (int8_t)pirate_pick(p, n->arm);
+    n->phase = PIRATE_HUNT;
+    n->hunt_start = g.tick;
+    n->loot_start = pirate_loot(p);
+    n->dmg_start = prof(p)->damage;
+    n->path.len = 0;
+    // Conta para todo mundo como ele escolheu (o cliente mostra perto do barco).
+    writer_t w = writer(out, sizeof out);
+    write_player_info(&w, slot);
+    send_all(&w);
+}
+
+// Fim da caçada: o cérebro recebe o lucro (mais `extra`, que é negativo
+// quando o pirata afundou) e o pirata volta a rondar ali.
+static void pirate_end_hunt(int slot, int64_t extra) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    if (n->phase != PIRATE_HUNT && n->phase != PIRATE_LOOT) return;
+    int64_t gain = (int64_t)pirate_loot(p) - (int64_t)n->loot_start;
+    int64_t dmg = (int64_t)prof(p)->damage - n->dmg_start;
+    int64_t reward = gain - (dmg > 0 ? dmg : 0) * REPAIR_CENTS_PER_HP + extra;
+    if (reward > INT32_MAX) reward = INT32_MAX;
+    if (reward < -INT32_MAX) reward = -INT32_MAX;
+    // O cérebro é um só: diz para ele qual braço esta caçada usou antes de dar a recompensa
+    // (outro pirata pode ter escolhido outro braço no meio tempo).
+    g.pirate_brain.current = n->arm;
+    brain_reward(&g.pirate_brain, (int32_t)reward);
+    g.pirate_hunts++;
+    n->phase = PIRATE_PROWL, n->prey = -1, n->path.len = 0;
+    n->area_x = p->x, n->area_y = p->y;
+}
+
+// O pirata afundou a presa em (x, y): vai pegar a bag.
+static void pirate_sank(int pirate, int x, int y) {
+    npc_t *n = npc_of(pirate);
+    g.pirate_kills++;
+    if (n->phase != PIRATE_HUNT) return; // afundou alguém de passagem: segue o que estava fazendo
+    n->phase = PIRATE_LOOT, n->prey = -1, n->path.len = 0;
+    n->bag_x = x, n->bag_y = y, n->fish_start = g.tick;
+}
+
+// Passou por cima de uma bag de peixe (de quem for): leva o que couber no porão.
+static void pirate_pick_up(int slot) {
+    player_t *p = &g.players[slot];
+    profile_t *pr = prof(p);
+    int changed = 0;
+    for (int i = 0; i < MAX_DROPS; i++) {
+        drop_t *d = &g.drops[i];
+        if (!d->alive || d->loot.kind != LOOT_BAG || iabs(d->x - p->x) > 1 || iabs(d->y - p->y) > 1) continue;
+        int left = 0;
+        for (int f = 0; f < FISH_COUNT; f++) {
+            int room = p->capacity - hold_count(p);
+            int take = d->loot.fish[f] < room ? d->loot.fish[f] : room;
+            pr->hold[f] = (uint16_t)(pr->hold[f] + take);
+            d->loot.fish[f] = (uint16_t)(d->loot.fish[f] - take);
+            left += d->loot.fish[f];
+        }
+        if (!left) d->alive = 0, changed = 1; // o que não coube fica boiando
+    }
+    if (changed) send_marks(-1);
+}
+
+// Ainda tem bag de peixe a até 2 células de (x, y)?
+static int bag_near(int x, int y) {
+    for (int i = 0; i < MAX_DROPS; i++) {
+        const drop_t *d = &g.drops[i];
+        if (d->alive && d->loot.kind == LOOT_BAG && iabs(d->x - x) <= 2 && iabs(d->y - y) <= 2) return 1;
+    }
+    return 0;
+}
+
+// Vai até (tx, ty) pelo caminho. Se o alvo andou muito desde que o caminho foi
+// calculado, joga o caminho fora (npc_follow vai reto e recalcula se travar).
+static void pirate_go(player_t *p, npc_t *n, int tx, int ty) {
+    path_t *pa = &n->path;
+    if (pa->len && cheb(pa->x[pa->len - 1] - tx, pa->y[pa->len - 1] - ty) > 8) pa->len = 0;
+    npc_follow(p, n, tx, ty);
+}
+
+static void pirate_think(int slot) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    if (p->x == n->last_x && p->y == n->last_y) {
+        if (n->still < 255) n->still++;
+    } else {
+        n->still = 0, n->last_x = p->x, n->last_y = p->y;
+    }
+    // Ferido: larga a caçada e foge (do barco de gente mais perto).
+    if (n->phase != PIRATE_FLEE && hp(p) * 100 < hp_max(p) * PIRATE_FLEE_PCT) {
+        pirate_end_hunt(slot, 0);
+        n->phase = PIRATE_FLEE;
+    }
+    switch (n->phase) {
+    case PIRATE_FLEE: {
+        int best = -1, best_d = 0;
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *q = &g.players[t];
+            int d = cheb(q->x - p->x, q->y - p->y);
+            if (q->state == SLOT_PLAYING && !is_pirate(t) && (best < 0 || d < best_d)) best = t, best_d = d;
+        }
+        if (best < 0) { p->dx = p->dy = 0; break; }
+        const player_t *q = &g.players[best];
+        int dx = -sign(q->x - p->x), dy = -sign(q->y - p->y);
+        if (!dx && !dy) dx = 1;
+        // Bateu na costa: tenta de lado.
+        if (n->still > 5) { int t = dx; dx = -dy, dy = t; }
+        p->dx = (int8_t)dx, p->dy = (int8_t)dy;
+        break;
+    }
+    case PIRATE_PROWL:
+        if (g.tick % TICK_HZ == 0 && pirate_sees_prey(p)) {
+            pirate_start_hunt(slot);
+            break;
+        }
+        npc_wander(p, n);
+        break;
+    case PIRATE_HUNT: {
+        const player_t *q = n->prey >= 0 ? &g.players[n->prey] : 0;
+        if (!q || !attackable(q) || far_from(q->x, q->y, p->x, p->y, PIRATE_SENSE * 2) ||
+            g.tick - n->hunt_start > PIRATE_HUNT_TIME) {
+            pirate_end_hunt(slot, 0); // a presa escapou (zona segura, longe) ou cansou
+            break;
+        }
+        int d = cheb(q->x - p->x, q->y - p->y);
+        if (d > PIRATE_KEEP) {
+            pirate_go(p, n, q->x, q->y);
+        } else {
+            // Perto: roda em volta da presa (de lado para ela), sem encostar.
+            int dx = -sign(q->y - p->y), dy = sign(q->x - p->x);
+            if (!tile_is_sailable(tile(p->x + 2 * dx, p->y + 2 * dy))) dx = -dx, dy = -dy;
+            p->dx = (int8_t)dx, p->dy = (int8_t)dy;
+        }
+        const weapon_t *wp = weapon(p);
+        if (wp && d < wp->range) fire(slot, q->x, q->y); // fire() espera a recarga
+        break;
+    }
+    case PIRATE_LOOT:
+        // Pegou tudo (ou alguém pegou antes): a bag sumiu. Ou demorou demais.
+        if (!bag_near(n->bag_x, n->bag_y) || g.tick - n->fish_start > PIRATE_LOOT_TIME) {
+            pirate_end_hunt(slot, 0);
+            break;
+        }
+        pirate_go(p, n, n->bag_x, n->bag_y);
+        break;
+    }
+}
+
+// O pirata sai do mar. O slot fica livre para outro NPC ou pirata.
+static void pirate_remove(int slot) {
+    g.boss.dmg[slot] = 0;
+    g.ghost_dmg[slot] = 0;
+    g.players[slot].state = SLOT_FREE;
+}
+
+// Afundou (die() já largou a bag com o porão dele): a caçada conta como
+// prejuízo, quem afundou leva a recompensa e o pirata sai do mar.
+static void pirate_died(int slot, int killer) {
+    pirate_end_hunt(slot, -PIRATE_DEATH_COST);
+    g.pirates_sunk++;
+    if (killer >= 0 && killer < MAX_PLAYERS && g.players[killer].state == SLOT_PLAYING && !is_pirate(killer)) {
+        prof(&g.players[killer])->money += PIRATE_BOUNTY_CENTS;
+        send_event(killer, EV_PIRATE_SUNK, (uint8_t)slot, 0, PIRATE_BOUNTY_CENTS);
+        send_rank(-1);
+    }
+    pirate_remove(slot);
+}
+
+// Um pirata novo em (x, y), com canhão e o porão com um pouco de saque.
+// Devolve o slot, ou -1 se não tem slot livre.
+static int pirate_spawn(int x, int y) {
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        player_t *p = &g.players[slot];
+        if (p->state != SLOT_FREE) continue;
+        int i = slot - HUMAN_SLOTS;
+        profile_t *pr = &g.npc_profiles[i];
+        *pr = (profile_t){.used = 1};
+        const char *name = PIRATE_NAMES[g.pirate_names++ % PIRATE_NAME_COUNT];
+        memcpy(pr->name, name, strlen(name) + 1); // todos cabem em NAME_MAX_LEN
+        item_t gun; // um canhão comum
+        do gun = item_new(ITEM_CANHAO, rnd());
+        while (item_info(gun).rarity != RARITY_COMMON);
+        pr->bag[0] = gun;
+        pr->equipped[EQUIP_WEAPON] = 1;
+        *p = (player_t){.state = SLOT_PLAYING, .ai = 1, .profile = i, .x = x, .y = y};
+        update_stats(p);
+        int cargo = PIRATE_CARGO_MIN + (int)rnd_below(PIRATE_CARGO_MAX - PIRATE_CARGO_MIN + 1);
+        for (int k = 0; k < cargo && hold_count(p) < p->capacity; k++) pr->hold[rnd_below(FISH_COUNT)]++;
+        npc_t *n = npc_of(slot);
+        *n = (npc_t){.pirate = 1, .prey = -1, .school = -1, .area_x = x, .area_y = y, .home_x = x, .home_y = y};
+        writer_t w = writer(out, sizeof out);
+        write_player_info(&w, slot);
+        send_all(&w);
+        return slot;
+    }
+    return -1;
+}
+
+// Uma vez por segundo: piratas longe de todo mundo (ou fugindo e já fora de
+// vista) vão embora, e de tempos em tempos nasce um perto de quem está longe
+// do porto e sem pirata por perto.
+static void pirates_update(void) {
+    int count = 0;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        if (!is_pirate(slot)) continue;
+        const player_t *p = &g.players[slot];
+        int leave = npc_of(slot)->phase == PIRATE_FLEE ? PIRATE_LEAVE : PIRATE_GONE;
+        if (!human_within(p->x, p->y, leave)) {
+            pirate_end_hunt(slot, 0);
+            pirate_remove(slot);
+            continue;
+        }
+        count++;
+    }
+    if (g.tick < g.next_pirate || count >= PIRATE_MAX) return;
+    for (int h = 0; h < HUMAN_SLOTS; h++) {
+        const player_t *who = &g.players[h];
+        if (!is_human(who) || !far_from(who->x, who->y, PORT_X, PORT_Y, PIRATE_MIN_PORT) || in_safe_zone(who->x, who->y)) continue;
+        int near = 0;
+        for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS && !near; slot++)
+            near = is_pirate(slot) && cheb(g.players[slot].x - who->x, g.players[slot].y - who->y) <= PIRATE_NEAR;
+        if (near) continue;
+        for (int tries = 0; tries < 10; tries++) {
+            int x, y;
+            if (!water_in_ring(who->x, who->y, PIRATE_SPAWN_MIN, PIRATE_SPAWN_MAX, &x, &y)) continue;
+            tile_t t = tile(x, y);
+            if ((t != TILE_DEEP && t != TILE_WATER) || in_safe_zone(x, y)) continue;
+            if (pirate_spawn(x, y) >= 0) g.next_pirate = g.tick + PIRATE_RESPAWN;
+            return; // um por vez
+        }
+    }
+}
 
 // --- quadro de favores --------------------------------------------------------
 //
@@ -4433,7 +4789,7 @@ static void favor_npc_take(favor_t *f) {
     if (shop < 0) return;
     for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
         player_t *p = &g.players[slot];
-        if (p->state != SLOT_PLAYING || !p->ai || favor_helped_by_npc(slot)) continue;
+        if (p->state != SLOT_PLAYING || !p->ai || is_pirate(slot) || favor_helped_by_npc(slot)) continue;
         if (prof(p)->hold[f->species] < f->count || cheb(p->x - f->x, p->y - f->y) > NPC_FAVOR_RANGE) continue;
         f->state = FAVOR_TAKEN;
         f->helper_npc = (int16_t)slot;
@@ -4598,6 +4954,8 @@ void game_init(uint32_t seed, uint32_t random_seed, game_send_fn send) {
     g.ghost = -1;
     g.next_boss = BOSS_FIRST + rnd_below(BOSS_FIRST);
     for (int k = 1; k < BOSS_COUNT; k++) brain_init(&g.boss_brain[k], BOSS_MOVES[k].count, g.seed ^ (0xB055u * (uint32_t)k));
+    brain_init(&g.pirate_brain, PIRATE_ARMS, g.seed ^ 0xB0A7u);
+    g.next_pirate = PIRATE_FIRST;
     g.weather.ends = WEATHER_FIRST + rnd_below(WEATHER_FIRST); // começa limpo
 }
 
@@ -4712,6 +5070,10 @@ void game_stats(game_stats_t *out) {
     for (int i = 0; i < MAX_PLAYERS; i++) {
         const player_t *p = &g.players[i];
         if (p->state != SLOT_PLAYING) continue;
+        if (is_pirate(i)) {
+            out->pirates++;
+            continue;
+        }
         if (p->ai) {
             const npc_t *n = npc_of(i);
             out->npcs++;
@@ -4725,6 +5087,9 @@ void game_stats(game_stats_t *out) {
         out->money += prof(p)->money;
         out->hold += (uint32_t)hold_count(p);
     }
+    out->pirate_hunts = g.pirate_hunts, out->pirate_kills = g.pirate_kills, out->pirates_sunk = g.pirates_sunk;
+    out->pirate_best = g.pirate_brain.arms ? brain_best(&g.pirate_brain) : 0;
+    for (int k = 0; k < PIRATE_ARMS; k++) out->pirate_value[k] = g.pirate_brain.value[k];
     out->npc_trips = g.npc_trips;
     out->npc_deaths = g.npc_deaths;
     out->npc_tows = g.npc_tows;
@@ -4805,6 +5170,7 @@ void game_tick(void) {
         for (int i = 0; i < MAX_PLAYERS; i++) // vilas e sereias perto de cada barco
             if (g.players[i].state == SLOT_PLAYING) struct_resolve_near(g.players[i].x, g.players[i].y);
         npc_villages();
+        pirates_update();
         market_decay();
         send_prices(-1);
         send_marks(-1);

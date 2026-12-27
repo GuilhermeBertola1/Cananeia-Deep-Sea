@@ -100,6 +100,7 @@ int main(void) {
     int slot = join_as("robo1");
     player_t *p = &g.players[slot];
     g.next_boss = 999999, g.next_event = 999999; // boss e eventos não atrapalham
+    g.next_pirate = 9999999;                    // nem pirata (passo 9)
     int ox = 0, oy = 0;
     check(find_biome(BIOME_OPEN, &ox, &oy), "achou mar aberto para o teste");
 

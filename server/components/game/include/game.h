@@ -36,6 +36,10 @@ size_t game_chunks(void);       // quantos chunks do mapa estão na memória (pa
 // Estratégias dos pescadores NPC: os "braços" do cérebro (brain.h).
 // "Casa" é o porto ou a vila onde o NPC mora.
 enum { NPC_NEAR_HOME = 0, NPC_SCHOOL, NPC_FULL_STOCK, NPC_VILLAGE, NPC_STRATEGIES };
+// Como o pirata escolhe a presa (os braços do cérebro dos piratas): o barco
+// mais rico (dinheiro + porão), o mais fraco (menos vida) ou o mais sozinho
+// (mais longe de outro barco que possa ajudar).
+enum { PIRATE_RICH = 0, PIRATE_WEAK, PIRATE_ALONE, PIRATE_ARMS };
 
 // Retrato do mundo para a simulação sem rede (server/host/sim.c) e, mais
 // tarde, para os agentes. Só lê: não muda nada no jogo.
@@ -69,6 +73,13 @@ typedef struct {
     int npc_best[NPC_STRATEGIES];    // quantos acham cada uma a melhor (maior média)
     // Quadro de favores
     uint32_t favors_posted, favors_done, favors_by_npc, favors_expired;
+    // Piratas
+    int pirates;                       // no mar agora
+    uint32_t pirate_hunts;             // caçadas terminadas
+    uint32_t pirate_kills;             // barcos que eles afundaram
+    uint32_t pirates_sunk;             // piratas afundados
+    int pirate_best;                   // o jeito de escolher presa que o cérebro acha melhor (PIRATE_RICH...)
+    int32_t pirate_value[PIRATE_ARMS]; // a média de cada um, em centavos por caçada
 } game_stats_t;
 
 void game_stats(game_stats_t *out);

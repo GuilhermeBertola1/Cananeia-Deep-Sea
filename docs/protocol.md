@@ -47,7 +47,7 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | `0x81` | `S_WELCOME` | ao entrar | `u8` seu id, `u32` semente do mapa, `u32` largura, `u32` altura, `u8` ticks por segundo, `u8` n, n × (`u16` rx, `u16` ry, `u32` checksum) das regiões de teste |
 | `0x82` | `S_ERROR` | entrada recusada | `u8` código: 1 nome inválido, 2 nome já online, 3 servidor lotado, 4 versão diferente, 5 senha inválida (tamanho ou caractere), 6 senha errada |
 | `0x83` | `S_STATE` | todo tick (10/s) | ver abaixo |
-| `0x84` | `S_PLAYER` | quando alguém entra, e a cada viagem nova de um NPC | `u8` id, `u8` cor, `u8` tipo (0 gente, 1 pescador NPC), `u8` estratégia da viagem (só NPC, ver "Pescadores NPC"), `nome` |
+| `0x84` | `S_PLAYER` | quando alguém entra, a cada viagem nova de um NPC e a cada caçada nova de um pirata | `u8` id, `u8` cor, `u8` tipo (0 gente, 1 pescador NPC; desde a v18, 2 pirata), `u8` estratégia (do NPC: a da viagem, ver "Pescadores NPC"; do pirata: como escolheu a presa, ver "Piratas"), `nome` |
 | `0x85` | `S_EVENT` | pesca, venda... | `u8` tipo, `u8` espécie, `u16` quantidade, `u32` valor |
 | `0x86` | `S_RANK` | a cada 5 s e após vendas | `u8` n, n × (`u32` dinheiro, `u8` online, `nome`) |
 | `0x87` | `S_MARKS` | a cada 1 s e quando um saque cai ou some | `u8` n, n × (`u16` x, `u16` y, `u8` tipo, `u8` extra) — pontos do minimapa |
@@ -172,6 +172,7 @@ Na neblina, a lista de outros barcos e a de bichos só trazem quem está a até 
 | 54 | favor: cancelado (`quantidade` 1 = o ajudante desistiu, ou foi você que desistiu) |
 | 55 | favor: a escolta falhou, quem pediu afundou (a garantia voltou) |
 | 56 | desde a v17: um bicho roubou peixe do seu porão: `espécie` = peixe, `quantidade` = 1, `valor` = tipo do bicho (4, barracuda) |
+| 57 | desde a v18: você afundou um pirata: `espécie` = id dele, `valor` = recompensa ($80). Chega logo antes do `EV_KILL` |
 
 ### `S_INVENTORY`
 
@@ -287,6 +288,14 @@ A tabela está em `server/components/game/weapon.c` e, para a mira, em `client/s
 - Cada NPC mora numa "casa": o porto ou uma vila. O servidor de teste põe 6 no porto e 6 em cada vila que está a até 300 células de alguém (`cananeia-host pasta porta npcs_porto npcs_vila` muda). Os de vila nascem no cais dela, um por segundo, e vão embora quando ninguém está a até 500 células da vila nem do barco; o id fica livre e pode voltar com outro NPC, que chega com um `S_PLAYER` novo. O ESP32 não põe nenhum.
 - Pescam, vendem, consertam, batem na costa, tomam mordida e morrem como todo mundo. Não atiram, não recolhem bag nem coroa, não entram no ranking e não fazem nascer cardume nem tubarão em volta deles. Afundado, um NPC deixa a bag com o porão (sem coroa).
 - Cada um escolhe a estratégia da viagem com um bandido multibraço (`brain.c`): perto do porto, caçar cardume, região de estoque cheio ou ir vender na vila que paga mais. A recompensa é o lucro da viagem por minuto. Perto de casa, estoque cheio e vila sorteiam a área de pesca em volta da casa. A estratégia vai no `S_PLAYER` (0 perto de casa, 1 caçar cardume, 2 estoque cheio, 3 vender na vila), reenviado para todos no começo de cada viagem.
+
+### Piratas
+
+- Desde a v18. São barcos de verdade, como os pescadores NPC: usam os ids 8 a 71, chegam pelo `S_PLAYER` com o tipo 2 e aparecem nos "outros barcos" do `S_STATE`. O cliente desenha o pirata em vermelho, com "Pirata" antes do nome, e mostra como ele escolheu a presa quando está a até 12 células.
+- Nascem para quem está a 120 células ou mais do porto e sem outro pirata a até 200 células: o primeiro depois de 5 min de servidor, e depois no máximo um a cada 2 min, até 4 no mar. Nascem a 60 a 100 células desse barco, em água funda ou normal, com um canhão comum e 5 a 20 peixes de saque no porão. Vão embora quando não tem gente a até 500 células.
+- Não pescam nem vendem. Rondando, procuram presa a até 40 células: qualquer barco fora da zona segura, de gente ou pescador NPC (o NPC caçado volta para casa). Chegam a umas 8 células, rodeiam a presa e atiram com o canhão. Se afundam a presa, vão até a bag dela e levam os peixes que couberem no porão (30 s para isso). Desistem quando a presa entra na zona segura, foge para mais de 80 células ou depois de 2 min.
+- Com menos de 30% da vida, fogem do barco mais perto e somem quando não tem gente a até 120 células. Afundado, o pirata larga a bag com o porão (o saque e o que pegou), quem afundou ganha $80 (`EV_PIRATE_SUNK`) e ele sai do mar.
+- Um bandido multibraço (`brain.c`), um só para todos os piratas, escolhe como escolher a presa no começo de cada caçada: a mais rica (dinheiro mais o porão pelo preço do porto), a mais fraca (menos vida) ou a mais sozinha (mais longe de outro barco). A recompensa é o que entrou no porão (pelo preço do porto) menos o conserto da avaria que ele levou, e menos $200 se ele afundou. A escolha vai no `S_PLAYER` (0 rico, 1 fraco, 2 sozinho). `server/host/test_pirates` testa tudo isso.
 
 ### Quadro de favores (`S_FAVORS`)
 

@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define PROTOCOL_VERSION 17
+#define PROTOCOL_VERSION 18
 #define NAME_MAX_LEN 16
 #define PASSWORD_MIN_LEN 4
 #define PASSWORD_MAX_LEN 32
@@ -38,7 +38,7 @@ enum {
     S_WELCOME = 0x81, // u8 seu_id, u32 seed, u32 map_w, u32 map_h, u8 tick_hz, u8 n, n x {u16 rx, u16 ry, u32 checksum}
     S_ERROR = 0x82,   // u8 código (ERR_*)
     S_STATE = 0x83,   // estado visível, todo tick
-    S_PLAYER = 0x84,  // u8 id, u8 cor, u8 tipo (0 gente, 1 NPC), u8 estratégia, u8 len, nome[len]
+    S_PLAYER = 0x84,  // u8 id, u8 cor, u8 tipo (0 gente, 1 NPC, 2 pirata desde a v18), u8 estratégia, u8 len, nome[len]
     S_EVENT = 0x85,   // u8 tipo (EV_*), u8 espécie, u16 qtd, u32 valor
     S_RANK = 0x86,    // u8 n, n x {u32 dinheiro, u8 online, u8 len, nome[len]}
     S_MARKS = 0x87,   // u8 n, n x {u16 x, u16 y, u8 tipo (MARK_*), u8 extra}
@@ -81,7 +81,9 @@ enum { EV_CATCH = 1, EV_SOLD = 2, EV_HOLD_FULL = 3, EV_NOTHING_TO_SELL = 4, EV_W
        EV_FAVOR_REFUSED = 53, EV_FAVOR_CANCELLED = 54, EV_FAVOR_FAILED = 55,
        // Desde a v17: um bicho roubou peixe do porão. `espécie` = peixe, `quantidade` = 1,
        // `valor` = tipo do bicho (PRED_BARRACUDA).
-       EV_FISH_STOLEN = 56 };
+       EV_FISH_STOLEN = 56,
+       // Desde a v18: você afundou um pirata. `espécie` = slot dele, `valor` = recompensa.
+       EV_PIRATE_SUNK = 57 };
 // Lojas do C_BUY: o armeiro, e (a partir do passo 4) o mascate de cada vila.
 enum { SHOP_ARMORY = 0, SHOP_VILLAGE = 1 };
 // Eventos do mundo (no EV_WORLD_START, `espécie` é o tipo).

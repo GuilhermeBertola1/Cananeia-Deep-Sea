@@ -3,7 +3,7 @@ package game
 // Lado do cliente do protocolo binário (docs/protocol.md e
 // server/components/game/include/protocol.h). Little-endian, uma mensagem por frame.
 
-PROTOCOL_VERSION :: 17
+PROTOCOL_VERSION :: 18
 NAME_MAX_LEN :: 16
 PASSWORD_MIN_LEN :: 4
 PASSWORD_MAX_LEN :: 32
@@ -46,6 +46,9 @@ S_FAVORS :: 0x8D
 // Estratégia da viagem de um pescador NPC (o byte "estratégia" do S_PLAYER),
 // na ordem do enum NPC_NEAR_HOME... do game.h. "Casa" é o porto ou a vila do NPC.
 NPC_STRATEGY_NAMES := [4]string{"perto de casa", "caça cardume", "estoque cheio", "vende na vila"}
+// Como um pirata escolhe a presa (o byte "estratégia" do S_PLAYER quando o tipo é 2),
+// na ordem do enum PIRATE_RICH... do game.h.
+PIRATE_ARM_NAMES := [3]string{"atrás do mais rico", "atrás do mais fraco", "atrás do mais sozinho"}
 
 WAYPOINT_COUNT :: 8
 
@@ -115,6 +118,8 @@ EV_FAVOR_CANCELLED :: 54
 EV_FAVOR_FAILED :: 55
 // Desde a v17: um bicho roubou peixe do porão. `espécie` = peixe, `valor` = tipo do bicho.
 EV_FISH_STOLEN :: 56
+// Desde a v18: você afundou um pirata. `espécie` = id dele, `valor` = recompensa.
+EV_PIRATE_SUNK :: 57
 
 // Quadro de favores (S_FAVORS e C_FAVOR_*).
 FAVOR_DELIVERY :: 1 // entregar peixe no cais de quem pediu

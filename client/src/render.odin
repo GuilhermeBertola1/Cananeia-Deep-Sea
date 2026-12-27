@@ -27,6 +27,7 @@ COLOR_ARMORY :: rl.Color{255, 130, 90, 255}
 COLOR_PEDDLER :: rl.Color{120, 220, 255, 255}
 COLOR_SHARK :: rl.Color{190, 200, 214, 255}
 COLOR_NPC :: rl.Color{205, 185, 145, 255} // barco de madeira: pescador NPC
+COLOR_PIRATE :: rl.Color{230, 70, 70, 255}
 COLOR_GHOST :: rl.Color{150, 255, 190, 255}
 COLOR_BOTO :: rl.Color{150, 175, 205, 255} // boto-cinza
 COLOR_JELLY :: rl.Color{235, 140, 255, 255}
@@ -501,8 +502,10 @@ draw_boat :: proc(v: View, pos: [2]f32, hull, sail: int, color: rl.Color) {
 // Até onde (em células) aparece a estratégia em cima de um NPC.
 NPC_LABEL_RANGE :: 12
 
-// Cor de um barco: os NPCs têm todos a mesma, para não confundir com gente.
+// Cor de um barco: os NPCs têm todos a mesma, para não confundir com gente, e
+// os piratas outra.
 boat_color :: proc(p: Player_Info) -> rl.Color {
+	if p.pirate do return COLOR_PIRATE
 	return COLOR_NPC if p.npc else PLAYER_COLORS[p.color % len(PLAYER_COLORS)]
 }
 
@@ -518,7 +521,14 @@ draw_boats :: proc(v: View) {
 		bx, by, off := split_pos(pos)
 		label_y := by - 1
 		if sail > 0 do label_y -= 1
-		if p.npc {
+		if p.pirate {
+			// Pirata: "Pirata nome" em vermelho e, de perto, como escolheu a presa.
+			draw_label(v, bx, label_y, fmt.tprintf("Pirata %s", p.name), COLOR_PIRATE, off)
+			dx, dy := b.x - s.x, b.y - s.y
+			if dx * dx + dy * dy <= NPC_LABEL_RANGE * NPC_LABEL_RANGE && int(p.strategy) < len(PIRATE_ARM_NAMES) {
+				draw_label(v, bx, label_y - 1, PIRATE_ARM_NAMES[p.strategy], COLOR_QUIET, off)
+			}
+		} else if p.npc {
 			// NPC: "~ nome" na cor dele e, de perto, a estratégia da viagem.
 			draw_label(v, bx, label_y, fmt.tprintf("~ %s", p.name), COLOR_NPC, off)
 			dx, dy := b.x - s.x, b.y - s.y

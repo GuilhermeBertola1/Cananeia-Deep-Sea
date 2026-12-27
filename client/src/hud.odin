@@ -151,8 +151,8 @@ draw_map_at :: proc(v: ^Map_View, sx, sy, size: f32) {
 	}
 	for b in s.boats[:s.boat_count] {
 		p := s.players[b.id]
-		// NPC é um ponto menor, para gente se destacar no minimapa.
-		dot(x, y, k, b.x, b.y, max(1.5 if p.npc else 2, 1.5 * k), boat_color(p))
+		// NPC é um ponto menor, para gente se destacar no minimapa (pirata não: tem que aparecer).
+		dot(x, y, k, b.x, b.y, max(1.5 if p.npc && !p.pirate else 2, 1.5 * k), boat_color(p))
 	}
 	if int(rl.GetTime() * 3) % 2 == 0 do dot(x, y, k, s.x, s.y, max(2, 2 * k), rl.WHITE)
 }

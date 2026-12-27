@@ -35,8 +35,9 @@ Player_Info :: struct {
 	name_buf: [NAME_MAX_LEN]u8,
 	name:     string,
 	color:    u8,
-	npc:      bool, // pescador NPC do servidor (não é gente)
-	strategy: u8,   // só NPC: índice em NPC_STRATEGY_NAMES
+	npc:      bool, // pescador NPC ou pirata do servidor (não é gente)
+	pirate:   bool, // pirata (desde a v18)
+	strategy: u8,   // NPC: índice em NPC_STRATEGY_NAMES; pirata: em PIRATE_ARM_NAMES
 }
 
 Boat :: struct {
@@ -804,6 +805,7 @@ on_net_message :: proc(data: []u8) {
 		p := &s.players[id]
 		p.color = color
 		p.npc = npc != 0
+		p.pirate = npc == 2
 		p.strategy = strategy
 		p.name = read_name(&r, p.name_buf[:])
 
@@ -875,12 +877,20 @@ on_net_message :: proc(data: []u8) {
 		case EV_SAFE_ZONE:
 			add_log("Zona segura: perto do porto ninguém atira.")
 		case EV_KILL:
+			if s.players[species].pirate do break // quem conta é o EV_PIRATE_SUNK, logo antes
 			play_sfx(.Sink)
 			add_popup(COLOR_ACCENT, "Afundou %s!", player_name(species))
 			add_log("Você afundou %s! A bag e a coroa ficaram boiando.", player_name(species))
 		case EV_DIED:
 			play_sfx(.Sink)
 			add_log("%s afundou seu barco! %d peixe(s) ficaram na bag. Você voltou ao porto.", attacker_name(species), count)
+			if species < MAX_PLAYERS && s.players[species].pirate && count > 0 {
+				add_log("O pirata vai atrás da sua bag. Volte rápido, ou ele fica com os peixes!")
+			}
+		case EV_PIRATE_SUNK:
+			play_sfx(.Coin)
+			add_popup(COLOR_ACCENT, "+%s", money_text(value))
+			add_log("Afundou o pirata %s! O porto paga %s, e o saque dele ficou boiando.", player_name(species), money_text(value))
 		case EV_LOOT:
 			play_sfx(.Item)
 			what := "bag" if species == LOOT_BAG else "coroa"
