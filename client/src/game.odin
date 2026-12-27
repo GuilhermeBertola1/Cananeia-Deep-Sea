@@ -211,6 +211,9 @@ State :: struct {
 	predators:     [MAX_PREDATORS]Predator,
 	pred_count:    int,
 	boto_grudge:   f64, // até quando os botos estão bravos com você (rl.GetTime)
+	next_puff:     f64, // quando o boto por perto respira de novo (rl.GetTime)
+	orca_seen:     f64, // a última vez que tinha orca na tela
+	pirate_seen:   f64, // e pirata
 	world:         World_Event,
 	boss:          Boss,
 	rank:          [RANK_SIZE]Rank_Entry,
@@ -374,7 +377,42 @@ close_npcs :: proc() {
 }
 
 @(private = "file")
+// Avisos pelo som de quem está por perto (passo 10 da v1.3): o boto que nada
+// do lado respira de tempos em tempos, e a orca e o pirata que aparecem na
+// tela tocam um aviso (só se não estavam na tela há um tempo, para não repetir).
+ORCA_CUE_GAP :: 30 // segundos sem orca na tela para avisar de novo
+PIRATE_CUE_GAP :: 60
+
+@(private = "file")
+watch_sightings :: proc() {
+	now := rl.GetTime()
+	boto, orca := false, false
+	for p in s.predators[:s.pred_count] {
+		if p.kind == PRED_BOTO && abs(p.x - s.x) <= BOTO_HELP && abs(p.y - s.y) <= BOTO_HELP do boto = true
+		if p.kind == PRED_ORCA do orca = true
+	}
+	if boto && now >= s.next_puff {
+		if s.next_puff > 0 do play_sfx(.Puff) // o primeiro só marca a hora
+		s.next_puff = now + 3 + f64(rl.GetRandomValue(0, 40)) / 10
+	}
+	if orca {
+		if now - s.orca_seen > ORCA_CUE_GAP do play_sfx(.Orca)
+		s.orca_seen = now
+	}
+	pirate := -1
+	for b in s.boats[:s.boat_count] do if s.players[b.id].pirate do pirate = int(b.id)
+	if pirate >= 0 {
+		if now - s.pirate_seen > PIRATE_CUE_GAP {
+			play_sfx(.Pirate)
+			add_popup(COLOR_PIRATE, "Pirata à vista!")
+			add_log("Pirata à vista: %s! Ele caça quem está sozinho, fraco ou com o porão cheio.", s.players[pirate].name)
+		}
+		s.pirate_seen = now
+	}
+}
+
 update_playing :: proc() {
+	watch_sightings()
 	if rl.IsKeyPressed(.I) {
 		s.inv_open = !s.inv_open
 		close_npcs()
@@ -974,7 +1012,11 @@ on_net_message :: proc(data: []u8) {
 		case EV_CANT_COMBINE:
 			add_log("Mecânico: \"Só junto dois itens do mesmo tipo, marujo.\"")
 		case EV_BITTEN:
-			play_sfx(.Hurt)
+			switch species {
+			case PRED_JELLY: play_sfx(.Sting)
+			case PRED_GATOR: play_sfx(.Snap)
+			case: play_sfx(.Hurt)
+			}
 			add_popup({255, 107, 107, 255}, "-%d vida", count)
 			switch species {
 			case PRED_JELLY:
@@ -987,7 +1029,7 @@ on_net_message :: proc(data: []u8) {
 				add_log("Um tubarão te mordeu! -%d de vida, sobrou %d. Fuja para o raso!", count, value)
 			}
 		case EV_FISH_STOLEN:
-			play_sfx(.Hurt)
+			play_sfx(.Steal)
 			add_popup({255, 107, 107, 255}, "-1 %s", species_name(species))
 			add_log("Uma barracuda roubou 1 %s do porão! Afaste o cardume ou fuja.", species_name(species))
 		case EV_PREDATOR_HIT:
