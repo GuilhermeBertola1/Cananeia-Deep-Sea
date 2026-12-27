@@ -86,7 +86,7 @@ u8  n, n × (u8 id, u16 x, u16 y, u8 fx, u8 fy, u8 proa, u8 visual, u8 vida%)
 u8  n, n × (u16 x, u16 y, u8 raio, u8 espécie)   cardumes a até 50 células
 u8  n, n × (u16 x, u16 y)                        tiros voando a até 50 células
 u8  estoque%            peixe que sobrou na região onde o barco está (0 a 100)
-u8  n, n × (u8 tipo, u16 x, u16 y, u8 vida%)     bichos a até 50 células, no máximo 40 (0 tubarão, 1 navio fantasma; desde a v15: 2 boto, 3 água-viva)
+u8  n, n × (u8 tipo, u16 x, u16 y, u8 vida%)     bichos a até 50 células, no máximo 40 (0 tubarão, 1 navio fantasma; desde a v15: 2 boto, 3 água-viva; desde a v17: 4 barracuda, 5 jacaré, 6 orca)
 evento do mundo (sempre vem, 10 bytes):
     u8  tipo            0 nenhum, 1 tempestade, 2 maré de lulas, 3 navio fantasma
     u16 x, u16 y        centro (no navio fantasma, onde ele está)
@@ -132,7 +132,7 @@ Na neblina, a lista de outros barcos e a de bichos só trazem quem está a até 
 | 14 | você tomou um tiro ou um ataque: `espécie` = id de quem atirou (`0x81` navio fantasma, `0xA0` + tipo do boss), `quantidade` = dano, `valor` = vida que sobrou |
 | 15 | não dá para atirar na zona segura |
 | 16 | você afundou alguém: `espécie` = id do alvo |
-| 17 | você afundou: `espécie` = id de quem atirou (`0xFF` se já saiu; `0x80` tubarão, `0x81` navio fantasma, `0x83` água-viva, `0xA1` Megalodon, `0xA2` Kraken, `0xA3` Cthulhu), `quantidade` = peixes que ficaram na bag |
+| 17 | você afundou: `espécie` = id de quem atirou (`0xFF` se já saiu; `0x80` tubarão, `0x81` navio fantasma, `0x83` água-viva, `0x85` jacaré, `0x86` orca, `0xA1` Megalodon, `0xA2` Kraken, `0xA3` Cthulhu), `quantidade` = peixes que ficaram na bag |
 | 18 | pegou um saque: `espécie` = tipo (1 bag, 2 coroa), `quantidade` = 1 se era seu |
 | 19 | achou um saque, mas o barco já carrega 4 |
 | 20 | mercenário: `quantidade` = peixes que foram para o porão, `valor` = recompensa pelas coroas, `espécie` = 1 se sobrou peixe na bag (porão cheio) |
@@ -148,7 +148,7 @@ Na neblina, a lista de outros barcos e a de bichos só trazem quem está a até 
 | 30 | desistiu da missão |
 | 31 | mecânico: `espécie` = tipo do item novo, `quantidade` = raridade, `valor` = preço |
 | 32 | mecânico: os dois itens precisam ser do mesmo tipo |
-| 33 | um bicho te mordeu (ou queimou, a água-viva): `espécie` = tipo do bicho, `quantidade` = dano, `valor` = vida que sobrou |
+| 33 | um bicho te mordeu (ou queimou, a água-viva; ou deu o bote, o jacaré): `espécie` = tipo do bicho, `quantidade` = dano, `valor` = vida que sobrou |
 | 34 | seu tiro acertou um bicho: `espécie` = tipo, `quantidade` = dano, `valor` = vida que sobrou nele |
 | 35 | você afundou um bicho: `espécie` = tipo, `valor` = recompensa; no navio fantasma, `quantidade` = seu dano e `valor` = sua parte; no boto, `valor` = a multa paga e `quantidade` = a reputação perdida |
 | 36 | começou um evento do mundo: `espécie` = tipo, `quantidade` = segundos, `valor` = x + y × 65536 |
@@ -171,6 +171,7 @@ Na neblina, a lista de outros barcos e a de bichos só trazem quem está a até 
 | 53 | favor: recusado. `espécie` = por quê: 1 já tem um pedido aberto, 2 recompensa fora do seu dinheiro (ou menos de $1), 3 lugar errado, 4 quadro cheio, 5 pedido inválido, 6 não dá para aceitar |
 | 54 | favor: cancelado (`quantidade` 1 = o ajudante desistiu, ou foi você que desistiu) |
 | 55 | favor: a escolta falhou, quem pediu afundou (a garantia voltou) |
+| 56 | desde a v17: um bicho roubou peixe do seu porão: `espécie` = peixe, `quantidade` = 1, `valor` = tipo do bicho (4, barracuda) |
 
 ### `S_INVENTORY`
 
@@ -358,6 +359,9 @@ Bosses e outros NPCs entram aqui como tipos novos.
 - **Tubarões** (10 no mar, um novo a cada 30 s se faltar): só nadam em água funda ou normal, fora das zonas seguras. Caçam o barco mais perto a até 15 células que tenha menos de 120 de vida, a 7 células/s, e mordem 8 de vida a cada 1,5 s. Vida 0 por mordida é morte. 40 de vida; afundar um vale $15.
 - **Botos-cinza** (desde a v15; por barco: 4 na Baía, 6 no Mangue, 3 no Arquipélago, nascem em grupos de 2 ou 3): nadam em qualquer água, até no porto, e não atacam ninguém. Seguem o barco mais perto a até 12 células, a 6 células/s, e ficam a umas 3 células dele. Com um boto a até 6 células, a pesca andando rende 50% a mais, e nenhum tubarão caça o barco. Atirar num boto faz os botos fugirem do atirador e o evitarem por 10 min. Matar um (30 de vida) custa $100 de multa (ou o que tiver) e 2 de reputação.
 - **Águas-vivas** (desde a v15; manchas de 6 a 10 num raio de 4 células, em água funda a 80 células ou mais do porto; por barco: 1 mancha no Arquipélago e no Abismo, 2 no Mar aberto e no Recife): não caçam. A mancha boia 1 célula a cada 3 s para um lado (na tempestade, com o vento) e some depois de 4 a 5 min. Encostado numa (a até 1 célula), o barco anda no máximo 2 células/s e cada uma queima 3 de vida a cada 1 s; vida 0 por queimadura é morte. Não queimam na zona segura. 5 de vida, sem recompensa. Os pescadores NPC desviam delas.
+- **Barracudas** (desde a v17; cardumes de 3 a 5, a 50 células ou mais do porto; por barco: 2 cardumes no Recife, 1 no Arquipélago): nadam em qualquer água, fora das zonas seguras, e não tiram vida. Vão atrás do barco mais perto a até 12 células que tenha peixe no porão, a 9 células/s, e, coladas nele, cada uma rouba 1 peixe a cada 2 s (uma espécie sorteada pelo que tem no porão: a que tem mais sai mais). Depois de roubar 3, a barracuda está satisfeita e só passeia. 15 de vida; afundar uma vale $5.
+- **Jacarés** (desde a v17; por barco: 4 no Mangue, nascem no raso): só nadam no raso e na água normal, fora das zonas seguras. Esperam parados; barco a até 3 células leva o bote: o jacaré corre a 12 células/s por até 2 s e morde 15 de vida uma vez. Depois descansa 8 s e volta a 2 células/s para o lugar onde esperava. Água funda é refúgio. 60 de vida; afundar um vale $25.
+- **Orcas** (desde a v17; em água funda a 80 células ou mais do porto; por barco: 2 no Abismo, 1 no Mar aberto): só nadam em água funda ou normal. Caçam primeiro o tubarão mais perto a até 20 células (25 por mordida: 2 mordidas afundam um) e, sem tubarão, o barco mais perto, de qualquer vida, a 8 células/s, mordendo 12 a cada 2 s. Quem atira numa orca vira o alvo dela. Com menos de 40% da vida, ela foge do barco mais perto e não ataca mais. 120 de vida; afundar uma vale $60.
 - **Eventos**: um por vez, o primeiro de 2 a 4 min depois de o servidor ligar e depois um a cada 4 a 8 min, sempre a 40 células ou mais do porto e nunca dentro de zona segura.
   - **Tempestade** (2 min, raio 25): anda 1 célula a cada 2 s com o vento; empurra o barco 1 célula por segundo e tira 1 de vida a cada 2 s (só avaria, não afunda); a pesca dentro dela vale o dobro.
   - **Maré de lulas** (1 min 30 s, raio 20, em água funda): 6 cardumes de lula-gigante e o estoque da região cheio.

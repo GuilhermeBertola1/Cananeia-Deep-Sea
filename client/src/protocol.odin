@@ -3,7 +3,7 @@ package game
 // Lado do cliente do protocolo binário (docs/protocol.md e
 // server/components/game/include/protocol.h). Little-endian, uma mensagem por frame.
 
-PROTOCOL_VERSION :: 16
+PROTOCOL_VERSION :: 17
 NAME_MAX_LEN :: 16
 PASSWORD_MIN_LEN :: 4
 PASSWORD_MAX_LEN :: 32
@@ -113,6 +113,8 @@ EV_FAVOR_EXPIRED :: 52
 EV_FAVOR_REFUSED :: 53 // aqui `espécie` é o motivo (FAVOR_ERR_*)
 EV_FAVOR_CANCELLED :: 54
 EV_FAVOR_FAILED :: 55
+// Desde a v17: um bicho roubou peixe do porão. `espécie` = peixe, `valor` = tipo do bicho.
+EV_FISH_STOLEN :: 56
 
 // Quadro de favores (S_FAVORS e C_FAVOR_*).
 FAVOR_DELIVERY :: 1 // entregar peixe no cais de quem pediu
@@ -142,6 +144,9 @@ PRED_SHARK :: 0
 PRED_GHOST :: 1
 PRED_BOTO :: 2 // desde a v15: não ataca, ajuda a pescar
 PRED_JELLY :: 3 // desde a v15: água-viva
+PRED_BARRACUDA :: 4 // desde a v17: rouba peixe do porão
+PRED_GATOR :: 5 // desde a v17: jacaré, dá o bote no raso
+PRED_ORCA :: 6 // desde a v17: caça tubarão e barco
 
 WORLD_NONE :: 0
 WORLD_STORM :: 1

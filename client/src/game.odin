@@ -72,7 +72,7 @@ Mark :: struct {
 
 // Tubarão ou navio fantasma perto do barco.
 Predator :: struct {
-	kind:   u8, // PRED_SHARK, PRED_GHOST, PRED_BOTO ou PRED_JELLY
+	kind:   u8, // PRED_SHARK, PRED_GHOST, PRED_BOTO, PRED_JELLY, PRED_BARRACUDA, PRED_GATOR ou PRED_ORCA
 	x, y:   i32,
 	hp_pct: u8,
 }
@@ -699,11 +699,26 @@ village_fav :: proc() -> (int, bool) {
 	return 0, false
 }
 
+// Nome do bicho com artigo, para o registro ("o tubarão", "a orca").
+pred_name :: proc(kind: int) -> string {
+	switch kind {
+	case PRED_GHOST: return "o navio fantasma"
+	case PRED_BOTO: return "o boto"
+	case PRED_JELLY: return "a água-viva"
+	case PRED_BARRACUDA: return "a barracuda"
+	case PRED_GATOR: return "o jacaré"
+	case PRED_ORCA: return "a orca"
+	}
+	return "o tubarão"
+}
+
 // Quem atacou: um jogador, um bicho (KILLER_PREDATOR + tipo) ou um boss (KILLER_BOSS + tipo).
 attacker_name :: proc(id: int) -> string {
 	if id == KILLER_PREDATOR + PRED_SHARK do return "Um tubarão"
 	if id == KILLER_PREDATOR + PRED_GHOST do return "O navio fantasma"
 	if id == KILLER_PREDATOR + PRED_JELLY do return "Uma água-viva"
+	if id == KILLER_PREDATOR + PRED_GATOR do return "Um jacaré"
+	if id == KILLER_PREDATOR + PRED_ORCA do return "Uma orca"
 	if id == KILLER_BOSS + BOSS_MEGALODON do return "O Megalodon"
 	if id == KILLER_BOSS + BOSS_KRAKEN do return "O Kraken"
 	if id == KILLER_BOSS + BOSS_CTHULHU do return "O Cthulhu"
@@ -951,21 +966,28 @@ on_net_message :: proc(data: []u8) {
 		case EV_BITTEN:
 			play_sfx(.Hurt)
 			add_popup({255, 107, 107, 255}, "-%d vida", count)
-			if species == PRED_JELLY {
+			switch species {
+			case PRED_JELLY:
 				add_log("Queimadura de água-viva! -%d de vida, sobrou %d. Saia da mancha.", count, value)
-			} else {
+			case PRED_GATOR:
+				add_log("Bote de jacaré! -%d de vida, sobrou %d. Cuidado no raso do mangue.", count, value)
+			case PRED_ORCA:
+				add_log("Uma orca te mordeu! -%d de vida, sobrou %d. Ferida, ela foge.", count, value)
+			case:
 				add_log("Um tubarão te mordeu! -%d de vida, sobrou %d. Fuja para o raso!", count, value)
 			}
+		case EV_FISH_STOLEN:
+			play_sfx(.Hurt)
+			add_popup({255, 107, 107, 255}, "-1 %s", species_name(species))
+			add_log("Uma barracuda roubou 1 %s do porão! Afaste o cardume ou fuja.", species_name(species))
 		case EV_PREDATOR_HIT:
 			play_sfx(.Hit)
 			switch species {
 			case PRED_BOTO:
 				s.boto_grudge = rl.GetTime() + BOTO_GRUDGE_SECS
 				add_log("Você acertou um boto! Os botos vão fugir de você por 10 min.")
-			case PRED_GHOST:
-				add_log("Acertou o navio fantasma! -%d, sobrou %d de vida nele.", count, value)
 			case:
-				add_log("Acertou o tubarão! -%d, sobrou %d de vida nele.", count, value)
+				add_log("Acertou %s! -%d, sobrou %d de vida.", pred_name(species), count, value)
 			}
 		case EV_PREDATOR_KILL:
 			if species == PRED_BOTO {
@@ -981,10 +1003,13 @@ on_net_message :: proc(data: []u8) {
 			}
 			play_sfx(.Coin)
 			add_popup(COLOR_ACCENT, "+%s", money_text(value))
-			if species == PRED_GHOST {
+			switch species {
+			case PRED_GHOST:
 				add_log("O navio fantasma afundou! Você deu %d de dano e ficou com %s e um baú.", count, money_text(value))
-			} else {
+			case PRED_SHARK:
 				add_log("Afundou um tubarão! O porto paga %s pela barbatana.", money_text(value))
+			case:
+				add_log("Pegou %s! O porto paga %s.", pred_name(species), money_text(value))
 			}
 		case EV_WORLD_START:
 			play_sfx(.Alert)

@@ -63,7 +63,7 @@
 
 // Tubarões: rondam o mar fundo e caçam barcos fracos. Não entram no raso
 // nem nas zonas seguras, então a costa é um refúgio.
-#define MAX_PREDATORS 224 // por barco: até 8 tubarões, uns 6 botos ou 2 manchas de água-viva; 8 barcos, mais o navio fantasma
+#define MAX_PREDATORS 320 // por barco: uns 35 no Recife (tubarões, 2 manchas de água-viva e 2 cardumes de barracuda); 8 barcos, mais o navio fantasma
 #define PRED_SEND_MAX 40  // no S_STATE vão no máximo 40 bichos, para a mensagem caber em `out`
 #define SHARK_RESPAWN (15 * TICK_HZ) // a cada 15 s, um tubarão novo em cada barco que tiver menos
 #define SHARK_HP 40
@@ -102,6 +102,38 @@
 #define JELLY_BLOOM_MIN 6
 #define JELLY_BLOOM_MAX 10
 #define JELLY_BLOOM_R 4                 // raio da mancha
+// Barracuda (passo 8): cardumes de 3 a 5 no Recife e no Arquipélago. Não
+// quer afundar ninguém: cerca o barco que tem peixe no porão e rouba um
+// peixe por vez. Depois de roubar BARRACUDA_FULL, está satisfeita e vai embora.
+#define BARRACUDA_HP 15
+#define BARRACUDA_SENSE 12                  // de quantas células ela vê um barco com peixe
+#define BARRACUDA_SPEED 9                   // células por segundo atrás do barco (o de fábrica faz 5)
+#define BARRACUDA_SPEED_WANDER 4
+#define BARRACUDA_STEAL_EVERY (2 * TICK_HZ) // cada uma rouba no máximo 1 peixe a cada 2 s
+#define BARRACUDA_FULL 3
+#define BARRACUDA_BOUNTY_CENTS 500          // $5
+// Jacaré: espera parado no raso do Mangue. Barco a até GATOR_LUNGE_R células
+// leva o bote: ele corre por até 2 s, morde forte uma vez e volta devagar
+// para o lugar dele. Não sai do raso nem da água normal.
+#define GATOR_HP 60
+#define GATOR_LUNGE_R 3
+#define GATOR_LUNGE_SPEED 12           // células por segundo no bote
+#define GATOR_LUNGE_TIME (2 * TICK_HZ)
+#define GATOR_BITE 15
+#define GATOR_REST (8 * TICK_HZ)       // depois do bote, descansa 8 s
+#define GATOR_SPEED_HOME 2
+#define GATOR_BOUNTY_CENTS 2500        // $25
+// Orca: no Abismo e, menos, no Mar aberto. Caça tubarão antes de barco, e
+// barco de qualquer vida. Quem atira nela vira o alvo. Com menos de
+// ORCA_FLEE_PCT da vida, foge e não ataca mais.
+#define ORCA_HP 120
+#define ORCA_SENSE 20
+#define ORCA_SPEED 8
+#define ORCA_BITE 12                   // num barco
+#define ORCA_SHARK_BITE 25             // num tubarão (40 de vida: duas mordidas)
+#define ORCA_BITE_EVERY (2 * TICK_HZ)
+#define ORCA_FLEE_PCT 40
+#define ORCA_BOUNTY_CENTS 6000         // $60
 // Eventos do mundo: de tempos em tempos acontece um, anunciado para todos.
 #define EVENT_FIRST (2 * 60 * TICK_HZ) // o primeiro vem entre 2 e 4 min
 #define EVENT_GAP (4 * 60 * TICK_HZ)   // depois, um a cada 4 a 8 min
@@ -319,7 +351,13 @@ typedef struct {
     uint8_t grabbed;     // ticks que ainda fica preso pelo Tentáculo
     uint8_t summoned;    // chamado pelo Cthulhu: a mordida conta como golpe dele
     uint32_t expires;    // água-viva: tick em que a mancha some (0 = não some sozinho)
+    uint8_t mode;        // jacaré: PMODE_REST, _LUNGE ou _HOME; orca: PMODE_FLEE quando ferida
+    uint8_t stolen;      // barracuda: peixes que já roubou
+    int16_t prey;        // orca: vaga do tubarão que ela caça (-1 = nenhum)
+    int32_t hx, hy;      // jacaré: o lugar onde ele espera
 } predator_t;
+// O que o jacaré e a orca estão fazendo.
+enum { PMODE_REST = 0, PMODE_LUNGE = 1, PMODE_HOME = 2, PMODE_FLEE = 3 };
 
 // O evento do mundo que está acontecendo agora (só um por vez).
 typedef struct {
@@ -740,6 +778,16 @@ static const uint8_t BIOME_BOTOS[BIOME_COUNT] = {
 };
 static const uint8_t BIOME_JELLY_BLOOMS[BIOME_COUNT] = {
     [BIOME_ISLANDS] = 1, [BIOME_OPEN] = 2, [BIOME_REEF] = 2, [BIOME_ABYSS] = 1,
+};
+// Cardumes de barracuda, jacarés e orcas por bolha.
+static const uint8_t BIOME_BARRACUDA_SCHOOLS[BIOME_COUNT] = {
+    [BIOME_ISLANDS] = 1, [BIOME_REEF] = 2,
+};
+static const uint8_t BIOME_GATORS[BIOME_COUNT] = {
+    [BIOME_MANGROVE] = 4,
+};
+static const uint8_t BIOME_ORCAS[BIOME_COUNT] = {
+    [BIOME_OPEN] = 1, [BIOME_ABYSS] = 2,
 };
 
 // (x, y) está na bolha do barco?
@@ -1201,6 +1249,9 @@ static int pred_hp_max(uint8_t kind) {
     case PRED_GHOST: return GHOST_HP;
     case PRED_BOTO: return BOTO_HP;
     case PRED_JELLY: return JELLY_HP;
+    case PRED_BARRACUDA: return BARRACUDA_HP;
+    case PRED_GATOR: return GATOR_HP;
+    case PRED_ORCA: return ORCA_HP;
     default: return SHARK_HP;
     }
 }
@@ -2037,6 +2088,17 @@ static void update_drops(void) {
 }
 
 static void boto_shot(int shooter); // na seção dos predadores
+
+// Quanto o porto paga por bicho afundado (0 = não paga).
+static uint32_t pred_bounty(uint8_t kind) {
+    switch (kind) {
+    case PRED_SHARK: return SHARK_BOUNTY_CENTS;
+    case PRED_BARRACUDA: return BARRACUDA_BOUNTY_CENTS;
+    case PRED_GATOR: return GATOR_BOUNTY_CENTS;
+    case PRED_ORCA: return ORCA_BOUNTY_CENTS;
+    default: return 0;
+    }
+}
 static int in_event(uint8_t kind, int x, int y); // na seção dos eventos do mundo
 
 // Tiro num bicho. Quem afunda um tubarão leva a recompensa; o prêmio do
@@ -2049,6 +2111,8 @@ static void hit_predator(predator_t *pd, const shot_t *sh) {
     if (sh->fx == FX_GRAB) pd->grabbed = GRAB_TICKS;
     if (pd->kind == PRED_GHOST && shooter >= 0) g.ghost_dmg[shooter] += sh->damage;
     if (pd->kind == PRED_BOTO && shooter >= 0) boto_shot(shooter);
+    // A orca vai atrás de quem atirou nela (se ainda não estiver fugindo).
+    if (pd->kind == PRED_ORCA && shooter >= 0 && pd->mode != PMODE_FLEE) pd->target = (int8_t)shooter, pd->prey = -1;
     if (pd->hp > 0) {
         if (shooter >= 0) send_event(shooter, EV_PREDATOR_HIT, pd->kind, sh->damage, (uint32_t)pd->hp);
         return;
@@ -2056,9 +2120,10 @@ static void hit_predator(predator_t *pd, const shot_t *sh) {
     pd->alive = 0;
     if (shooter < 0) return;
     profile_t *pr = prof(&g.players[shooter]);
-    if (pd->kind == PRED_SHARK) {
-        pr->money += SHARK_BOUNTY_CENTS;
-        send_event(shooter, EV_PREDATOR_KILL, pd->kind, 0, SHARK_BOUNTY_CENTS);
+    uint32_t bounty = pred_bounty(pd->kind);
+    if (bounty) {
+        pr->money += bounty;
+        send_event(shooter, EV_PREDATOR_KILL, pd->kind, 0, bounty);
         send_rank(-1);
     } else if (pd->kind == PRED_BOTO) {
         // A multa sai do que ele tem (não fica devendo). No EV_PREDATOR_KILL
@@ -2107,13 +2172,20 @@ static void update_shots(void) {
 
 // --- predadores ---------------------------------------------------------------
 
-// O tubarão e a água-viva não entram no raso; o navio fantasma vai em
-// qualquer água. Nenhum deles entra em zona segura. O boto vai em qualquer
-// água, até no porto: ele não faz mal a ninguém.
+// O tubarão, a água-viva e a orca não entram no raso; o navio fantasma e a
+// barracuda vão em qualquer água; o jacaré não sai do raso e da água normal.
+// Nenhum deles entra em zona segura. O boto vai em qualquer água, até no
+// porto: ele não faz mal a ninguém.
 static int pred_water(const predator_t *pd, int x, int y) {
     tile_t t = tile(x, y);
     if (pd->kind == PRED_BOTO) return tile_is_water(t);
-    int ok = pd->kind == PRED_GHOST ? tile_is_water(t) : t == TILE_DEEP || t == TILE_WATER;
+    int ok;
+    switch (pd->kind) {
+    case PRED_GHOST:
+    case PRED_BARRACUDA: ok = tile_is_water(t); break;
+    case PRED_GATOR: ok = t == TILE_SHALLOW || t == TILE_WATER; break;
+    default: ok = t == TILE_DEEP || t == TILE_WATER;
+    }
     return ok && !in_safe_zone(x, y);
 }
 
@@ -2152,7 +2224,7 @@ static int spawn_pred(uint8_t kind, int x, int y) {
         predator_t *pd = &g.predators[i];
         if (pd->alive) continue;
         *pd = (predator_t){.alive = 1, .kind = kind, .x = x, .y = y, .hp = (int16_t)pred_hp_max(kind),
-                           .target = -1, .heading = (uint8_t)rnd_below(8)};
+                           .target = -1, .heading = (uint8_t)rnd_below(8), .prey = -1, .hx = x, .hy = y};
         return i;
     }
     return -1;
@@ -2214,7 +2286,42 @@ static void spawn_jelly_bloom(const player_t *p) {
     }
 }
 
-// Mordida de tubarão ou queimadura de água-viva.
+// Um cardume de 3 a 5 barracudas na bolha do barco p (cell_near já sorteia fora da tela).
+static void spawn_barracudas(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (!tile_is_water(tile(x, y)) || in_safe_zone(x, y) || !far_from(x, y, PORT_X, PORT_Y, 50)) continue;
+        int n = 3 + (int)rnd_below(3);
+        for (int k = 0; k < n; k++) spawn_pred(PRED_BARRACUDA, x, y); // nascem juntas e se espalham
+        return;
+    }
+}
+
+// Um jacaré na bolha do barco p, no raso. O lugar onde nasce
+// é o lugar onde ele espera (hx, hy).
+static void spawn_gator(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (tile(x, y) != TILE_SHALLOW || in_safe_zone(x, y) || !far_from(x, y, PORT_X, PORT_Y, 50)) continue;
+        spawn_pred(PRED_GATOR, x, y);
+        return;
+    }
+}
+
+// Uma orca na bolha do barco p, em água funda.
+static void spawn_orca(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (tile(x, y) != TILE_DEEP || in_safe_zone(x, y) || !far_from(x, y, PORT_X, PORT_Y, 80)) continue;
+        spawn_pred(PRED_ORCA, x, y);
+        return;
+    }
+}
+
+// Mordida de tubarão, de jacaré ou de orca, ou queimadura de água-viva.
 static void bite(int slot, const predator_t *pd, int damage) {
     player_t *p = &g.players[slot];
     profile_t *pr = prof(p);
@@ -2292,6 +2399,174 @@ static void update_jelly(predator_t *pd, int i) {
     }
 }
 
+// Um passo de uma célula na direção de (x, y).
+static int pred_step_to(predator_t *pd, int x, int y) {
+    return pred_step(pd, (x > pd->x) - (x < pd->x), (y > pd->y) - (y < pd->y));
+}
+
+// Colado no barco (a até 1 célula)?
+static int touching(const predator_t *pd, const player_t *p) {
+    return iabs(p->x - pd->x) <= 1 && iabs(p->y - pd->y) <= 1;
+}
+
+// Passeia: segue o rumo e às vezes (ou quando bate na beira) muda.
+static void pred_wander(predator_t *pd) {
+    if (!pred_step(pd, DIR_X[pd->heading], DIR_Y[pd->heading]) || rnd_below(10) == 0)
+        pd->heading = (uint8_t)rnd_below(8);
+}
+
+// Barco que pode levar ataque: jogando, com vida e fora da zona segura.
+static int attackable(const player_t *p) {
+    return p->state == SLOT_PLAYING && hp(p) > 0 && !in_safe_zone(p->x, p->y);
+}
+
+// Tira um peixe do porão do barco: uma espécie sorteada entre as que ele
+// tem. Devolve a espécie, ou -1 se o porão está vazio.
+static int steal_fish(player_t *p) {
+    profile_t *pr = prof(p);
+    int have = hold_count(p);
+    if (have == 0) return -1;
+    int k = (int)rnd_below((uint32_t)have); // sorteio pelo número de peixes: a espécie que tem mais sai mais
+    for (int sp = 0; sp < FISH_COUNT; sp++) {
+        if (k < pr->hold[sp]) { pr->hold[sp]--; return sp; }
+        k -= pr->hold[sp];
+    }
+    return -1;
+}
+
+// Barracuda: vai atrás do barco mais perto que tem peixe no porão, rouba um
+// peixe a cada BARRACUDA_STEAL_EVERY e, satisfeita, só passeia até sumir.
+static void update_barracuda(predator_t *pd) {
+    int full = pd->stolen >= BARRACUDA_FULL;
+    if (pd->target >= 0) {
+        const player_t *t = &g.players[pd->target];
+        if (full || !attackable(t) || hold_count(t) == 0 || far_from(t->x, t->y, pd->x, pd->y, BARRACUDA_SENSE * 2))
+            pd->target = -1;
+    }
+    if (pd->target < 0 && !full && g.tick % TICK_HZ == 0) {
+        int64_t best = BARRACUDA_SENSE * BARRACUDA_SENSE + 1;
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *p = &g.players[t];
+            int dx = p->x - pd->x, dy = p->y - pd->y;
+            if (attackable(p) && hold_count(p) > 0 && dist2(dx, dy) < best) best = dist2(dx, dy), pd->target = (int8_t)t;
+        }
+    }
+    player_t *boat = pd->target >= 0 ? &g.players[pd->target] : 0;
+    pd->move_budget += boat ? BARRACUDA_SPEED : BARRACUDA_SPEED_WANDER;
+    while (pd->move_budget >= 10) {
+        pd->move_budget -= 10;
+        if (!boat) pred_wander(pd);
+        else if (touching(pd, boat)) {
+            // Colada no barco: rodeia ele, para o cardume não virar uma pilha só.
+            if (rnd_below(2) == 0) pred_step(pd, (int)rnd_below(3) - 1, (int)rnd_below(3) - 1);
+        } else pred_step_to(pd, boat->x, boat->y);
+    }
+    if (boat && !pd->bite && touching(pd, boat)) {
+        int sp = steal_fish(boat);
+        if (sp < 0) return;
+        pd->bite = BARRACUDA_STEAL_EVERY;
+        pd->stolen++;
+        send_event(pd->target, EV_FISH_STOLEN, (uint8_t)sp, 1, PRED_BARRACUDA);
+    }
+}
+
+// Jacaré: parado no lugar dele, dá o bote no barco que chegar perto, morde
+// uma vez e volta devagar para o lugar.
+static void update_gator(predator_t *pd) {
+    if (pd->mode == PMODE_REST) {
+        if (pd->bite || g.tick % 2) return; // descansando, ou olha só a cada 2 ticks
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *p = &g.players[t];
+            if (!attackable(p) || cheb(p->x - pd->x, p->y - pd->y) > GATOR_LUNGE_R) continue;
+            pd->mode = PMODE_LUNGE, pd->target = (int8_t)t, pd->expires = g.tick + GATOR_LUNGE_TIME;
+            pd->move_budget = 10; // o bote começa já neste tick
+            break;
+        }
+        if (pd->mode == PMODE_REST) return;
+    }
+    if (pd->mode == PMODE_LUNGE) {
+        player_t *boat = &g.players[pd->target];
+        if (!attackable(boat) || g.tick >= pd->expires) {
+            pd->mode = PMODE_HOME, pd->target = -1, pd->bite = GATOR_REST; // errou o bote
+            return;
+        }
+        pd->move_budget += GATOR_LUNGE_SPEED;
+        while (pd->move_budget >= 10 && !touching(pd, boat)) {
+            pd->move_budget -= 10;
+            if (!pred_step_to(pd, boat->x, boat->y)) break; // o barco foi para o fundo: o jacaré não vai
+        }
+        if (touching(pd, boat)) {
+            bite(pd->target, pd, GATOR_BITE);
+            pd->mode = PMODE_HOME, pd->target = -1, pd->bite = GATOR_REST, pd->move_budget = 0;
+        }
+        return;
+    }
+    // Voltando para casa. Se não consegue (preso na beira), espera ali mesmo.
+    pd->move_budget += GATOR_SPEED_HOME;
+    while (pd->move_budget >= 10) {
+        pd->move_budget -= 10;
+        if ((pd->x == pd->hx && pd->y == pd->hy) || !pred_step_to(pd, pd->hx, pd->hy)) {
+            pd->hx = pd->x, pd->hy = pd->y, pd->mode = PMODE_REST, pd->move_budget = 0;
+            break;
+        }
+    }
+}
+
+// Orca: caça o tubarão mais perto; sem tubarão, o barco mais perto. Ferida,
+// foge do barco mais perto e não ataca mais.
+static void update_orca(predator_t *pd) {
+    if (pd->mode != PMODE_FLEE && pd->hp * 100 < ORCA_HP * ORCA_FLEE_PCT) pd->mode = PMODE_FLEE, pd->prey = -1;
+    // O alvo de agora ainda vale?
+    if (pd->prey >= 0) {
+        const predator_t *s = &g.predators[pd->prey];
+        if (!s->alive || s->kind != PRED_SHARK || far_from(s->x, s->y, pd->x, pd->y, ORCA_SENSE * 2)) pd->prey = -1;
+    }
+    if (pd->target >= 0) {
+        const player_t *t = &g.players[pd->target];
+        if (!attackable(t) || far_from(t->x, t->y, pd->x, pd->y, ORCA_SENSE * 2)) pd->target = -1;
+    }
+    // Procura uma vez por segundo: primeiro tubarão, depois barco. Fugindo,
+    // o "alvo" é o barco mais perto, para fugir dele.
+    if (pd->prey < 0 && pd->target < 0 && g.tick % TICK_HZ == 0) {
+        int64_t best = ORCA_SENSE * ORCA_SENSE + 1;
+        if (pd->mode != PMODE_FLEE) {
+            for (int i = 0; i < MAX_PREDATORS; i++) {
+                const predator_t *s = &g.predators[i];
+                int dx = s->x - pd->x, dy = s->y - pd->y;
+                if (s->alive && s->kind == PRED_SHARK && dist2(dx, dy) < best) best = dist2(dx, dy), pd->prey = (int16_t)i;
+            }
+        }
+        if (pd->prey < 0) {
+            best = ORCA_SENSE * ORCA_SENSE + 1;
+            for (int t = 0; t < MAX_PLAYERS; t++) {
+                const player_t *p = &g.players[t];
+                int dx = p->x - pd->x, dy = p->y - pd->y;
+                if (attackable(p) && dist2(dx, dy) < best) best = dist2(dx, dy), pd->target = (int8_t)t;
+            }
+        }
+    }
+    predator_t *shark = pd->prey >= 0 ? &g.predators[pd->prey] : 0;
+    player_t *boat = !shark && pd->target >= 0 ? &g.players[pd->target] : 0;
+    int tx = shark ? shark->x : boat ? boat->x : 0, ty = shark ? shark->y : boat ? boat->y : 0;
+    int chasing = shark || boat;
+    pd->move_budget += chasing ? ORCA_SPEED : SHARK_SPEED_WANDER;
+    while (pd->move_budget >= 10) {
+        pd->move_budget -= 10;
+        if (!chasing) pred_wander(pd);
+        else if (pd->mode == PMODE_FLEE) {
+            if (!pred_step(pd, (pd->x > tx) - (pd->x < tx), (pd->y > ty) - (pd->y < ty))) pred_wander(pd);
+        } else if (iabs(tx - pd->x) > 1 || iabs(ty - pd->y) > 1) pred_step_to(pd, tx, ty);
+    }
+    if (pd->mode == PMODE_FLEE || pd->bite || !chasing || iabs(tx - pd->x) > 1 || iabs(ty - pd->y) > 1) return;
+    pd->bite = ORCA_BITE_EVERY;
+    if (shark) {
+        shark->hp = (int16_t)(shark->hp - ORCA_SHARK_BITE);
+        if (shark->hp <= 0) shark->alive = 0, pd->prey = -1;
+    } else {
+        bite(pd->target, pd, ORCA_BITE);
+    }
+}
+
 // Navio fantasma: chega perto do barco mais próximo (forte ou fraco) e atira.
 static void update_ghost(predator_t *pd) {
     if (pd->target >= 0) {
@@ -2337,6 +2612,9 @@ static void update_predators(void) {
         if (g.tick % TICK_HZ == 0 && far_from_boats(pd->x, pd->y)) { pd->alive = 0; continue; }
         if (pd->kind == PRED_BOTO) { update_boto(pd); continue; }
         if (pd->kind == PRED_JELLY) { update_jelly(pd, i); continue; }
+        if (pd->kind == PRED_BARRACUDA) { update_barracuda(pd); continue; }
+        if (pd->kind == PRED_GATOR) { update_gator(pd); continue; }
+        if (pd->kind == PRED_ORCA) { update_orca(pd); continue; }
         // A presa escapa se consertou o barco, entrou na zona segura ou fugiu longe.
         if (pd->target >= 0) {
             const player_t *t = &g.players[pd->target];
@@ -2370,21 +2648,25 @@ static void update_predators(void) {
     }
     // A cada SHARK_RESPAWN, cada barco com menos bichos na bolha do que o
     // bioma dele pede ganha mais: um tubarão (BIOME_SHARKS), um grupo de
-    // botos (BIOME_BOTOS) e uma mancha de água-viva (BIOME_JELLY_BLOOMS).
+    // botos (BIOME_BOTOS), uma mancha de água-viva (BIOME_JELLY_BLOOMS), um
+    // cardume de barracuda, um jacaré e uma orca.
     if (g.tick >= g.next_shark) {
         g.next_shark = g.tick + SHARK_RESPAWN;
         for (int t = 0; t < MAX_PLAYERS; t++) {
             const player_t *p = &g.players[t];
             if (!is_human(p)) continue;
-            int n[4] = {0};
+            int n[PRED_KINDS] = {0};
             for (int i = 0; i < MAX_PREDATORS; i++) {
                 const predator_t *pd = &g.predators[i];
-                if (pd->alive && pd->kind < 4 && in_bubble(p, pd->x, pd->y)) n[pd->kind]++;
+                if (pd->alive && pd->kind < PRED_KINDS && in_bubble(p, pd->x, pd->y)) n[pd->kind]++;
             }
             uint8_t biome = biome_at(p->x, p->y);
             if (n[PRED_SHARK] < BIOME_SHARKS[biome]) spawn_shark(p);
             if (n[PRED_BOTO] + 2 <= BIOME_BOTOS[biome]) spawn_botos(p);
             if (n[PRED_JELLY] < BIOME_JELLY_BLOOMS[biome] * JELLY_BLOOM_MIN) spawn_jelly_bloom(p);
+            if (n[PRED_BARRACUDA] < BIOME_BARRACUDA_SCHOOLS[biome] * 3) spawn_barracudas(p);
+            if (n[PRED_GATOR] < BIOME_GATORS[biome]) spawn_gator(p);
+            if (n[PRED_ORCA] < BIOME_ORCAS[biome]) spawn_orca(p);
         }
     }
 }
@@ -3695,7 +3977,7 @@ static int npc_should_return(int slot, const npc_t *n) {
     if (hp(p) * 100 < hp_max(p) * NPC_HURT_PCT && prof(p)->money >= (uint32_t)missing * REPAIR_CENTS_PER_HP) return 1;
     for (int i = 0; i < MAX_PREDATORS; i++) { // caçado (boto seguindo não é caça)
         const predator_t *pd = &g.predators[i];
-        if (pd->alive && pd->target == slot && (pd->kind == PRED_SHARK || pd->kind == PRED_GHOST)) return 1;
+        if (pd->alive && pd->target == slot && pd->kind != PRED_BOTO && pd->kind != PRED_JELLY && pd->mode != PMODE_FLEE) return 1;
     }
     return g.boss.kind && g.boss.target == slot;
 }

@@ -30,6 +30,9 @@ COLOR_NPC :: rl.Color{205, 185, 145, 255} // barco de madeira: pescador NPC
 COLOR_GHOST :: rl.Color{150, 255, 190, 255}
 COLOR_BOTO :: rl.Color{150, 175, 205, 255} // boto-cinza
 COLOR_JELLY :: rl.Color{235, 140, 255, 255}
+COLOR_BARRACUDA :: rl.Color{200, 220, 235, 255} // prateada
+COLOR_GATOR :: rl.Color{130, 160, 80, 255}
+COLOR_ORCA :: rl.Color{245, 245, 250, 255}
 COLOR_MEGALODON :: rl.Color{140, 170, 200, 255}
 COLOR_KRAKEN :: rl.Color{220, 100, 170, 255}
 COLOR_CTHULHU :: rl.Color{110, 230, 150, 255}
@@ -301,7 +304,9 @@ draw_label :: proc(v: View, x, y: i32, str: string, color: rl.Color, off := [2]f
 
 // Tubarões (^, a barbatana), o navio fantasma, os botos (n, as costas
 // saindo da água, que somem e voltam como quem respira) e as águas-vivas
-// (*, pulsando). A vida aparece embaixo quando já levaram tiro.
+// (*, pulsando), as barracudas (-, tremendo de um lado para o outro), o
+// jacaré (=, os olhos e as costas no raso) e a orca (M, a barbatana alta).
+// A vida aparece embaixo quando já levaram tiro.
 @(private = "file")
 draw_predators :: proc(v: View) {
 	t := rl.GetTime()
@@ -321,6 +326,16 @@ draw_predators :: proc(v: View) {
 			sx, sy := in_view(v, p.x, p.y) or_continue
 			alpha := u8(150 + 90 * math.sin(t * 3 + f64(i)))
 			glyph(sx, sy, '*', {COLOR_JELLY.r, COLOR_JELLY.g, COLOR_JELLY.b, alpha})
+		case PRED_BARRACUDA:
+			sx, sy := in_view(v, p.x, p.y) or_continue
+			ch: rune = '-' if math.sin(t * 9 + f64(i) * 2.3) > 0 else '~'
+			glyph(sx, sy, ch, COLOR_BARRACUDA)
+		case PRED_GATOR:
+			sx, sy := in_view(v, p.x, p.y) or_continue
+			glyph(sx, sy, '=', COLOR_GATOR)
+		case PRED_ORCA:
+			sx, sy := in_view(v, p.x, p.y) or_continue
+			glyph(sx, sy, 'M', COLOR_ORCA)
 		case:
 			sx, sy := in_view(v, p.x, p.y) or_continue
 			glyph(sx, sy, '^', COLOR_SHARK)

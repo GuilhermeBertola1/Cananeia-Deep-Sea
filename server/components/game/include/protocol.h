@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define PROTOCOL_VERSION 16
+#define PROTOCOL_VERSION 17
 #define NAME_MAX_LEN 16
 #define PASSWORD_MIN_LEN 4
 #define PASSWORD_MAX_LEN 32
@@ -78,7 +78,10 @@ enum { EV_CATCH = 1, EV_SOLD = 2, EV_HOLD_FULL = 3, EV_NOTHING_TO_SELL = 4, EV_W
        EV_SOLD_OUT = 44, EV_CATALOG = 45, EV_QUEST_DONE = 46, EV_QUEST_WAIT = 47, EV_QUEST_MISSING = 48,
        // Favores: `espécie` é o tipo (FAVOR_*), `valor` a recompensa; `quantidade` = 1 quando é com você como ajudante.
        EV_FAVOR_POSTED = 49, EV_FAVOR_TAKEN = 50, EV_FAVOR_DONE = 51, EV_FAVOR_EXPIRED = 52,
-       EV_FAVOR_REFUSED = 53, EV_FAVOR_CANCELLED = 54, EV_FAVOR_FAILED = 55 };
+       EV_FAVOR_REFUSED = 53, EV_FAVOR_CANCELLED = 54, EV_FAVOR_FAILED = 55,
+       // Desde a v17: um bicho roubou peixe do porão. `espécie` = peixe, `quantidade` = 1,
+       // `valor` = tipo do bicho (PRED_BARRACUDA).
+       EV_FISH_STOLEN = 56 };
 // Lojas do C_BUY: o armeiro, e (a partir do passo 4) o mascate de cada vila.
 enum { SHOP_ARMORY = 0, SHOP_VILLAGE = 1 };
 // Eventos do mundo (no EV_WORLD_START, `espécie` é o tipo).
@@ -86,8 +89,10 @@ enum { WORLD_NONE = 0, WORLD_STORM = 1, WORLD_SQUID = 2, WORLD_GHOST = 3 };
 // Clima, no mapa todo (no EV_WEATHER, `espécie` é o clima novo e `quantidade`, os segundos).
 enum { WEATHER_CLEAR = 0, WEATHER_RAIN = 1, WEATHER_FOG = 2 };
 // Tipos de bicho (no EV_BITTEN, EV_PREDATOR_* e somados a KILLER_PREDATOR).
-// Desde a v15: o boto-cinza (não ataca) e a água-viva.
-enum { PRED_SHARK = 0, PRED_GHOST = 1, PRED_BOTO = 2, PRED_JELLY = 3 };
+// Desde a v15: o boto-cinza (não ataca) e a água-viva. Desde a v17: barracuda,
+// jacaré e orca.
+enum { PRED_SHARK = 0, PRED_GHOST = 1, PRED_BOTO = 2, PRED_JELLY = 3,
+       PRED_BARRACUDA = 4, PRED_GATOR = 5, PRED_ORCA = 6, PRED_KINDS };
 // Bosses (no EV_BOSS_*, `espécie` é o tipo).
 enum { BOSS_NONE = 0, BOSS_MEGALODON = 1, BOSS_KRAKEN = 2, BOSS_CTHULHU = 3, BOSS_COUNT };
 // Golpes dos bosses (no bloco do boss do S_STATE, desde a v14).

@@ -123,6 +123,9 @@ draw_map_at :: proc(v: ^Map_View, sx, sy, size: f32) {
 		case PRED_GHOST: color = COLOR_GHOST
 		case PRED_BOTO: color = COLOR_BOTO
 		case PRED_JELLY: color = COLOR_JELLY
+		case PRED_BARRACUDA: color = COLOR_BARRACUDA
+		case PRED_GATOR: color = COLOR_GATOR
+		case PRED_ORCA: color = COLOR_ORCA
 		}
 		dot(x, y, k, p.x, p.y, max(1, k), color)
 	}
