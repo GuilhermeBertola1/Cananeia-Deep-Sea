@@ -1,6 +1,9 @@
 // Servidor de teste para o PC: o mesmo núcleo do ESP32 (components/game),
 // com um servidor HTTP + WebSocket mínimo no lugar do esp_http_server.
-// Serve o cliente web compilado e o jogo em ws://localhost:8080/ws.
+// Serve o cliente web compilado e o jogo em ws://localhost:8080/ws. Também:
+//   /status  saúde do servidor em JSON (os mesmos nomes do ESP32);
+//   /agentes o que os pescadores NPC, os piratas e os bosses estão pensando, em JSON;
+//   /painel  uma página que mostra o /agentes e se atualiza sozinha.
 //
 // Uso: cananeia-host [pasta-do-cliente] [porta] [NPCs do porto] [NPCs por vila]
 //   cananeia-host client\build\web 8080       -> 6 no porto e 6 em cada vila perto de alguém
@@ -184,6 +187,82 @@ static void serve_status(sock_t fd) {
     http_reply(fd, "200 OK", "application/json", body, (size_t)n);
 }
 
+// O que cada agente está pensando (game_agents_json). 64 KB cabem os 64 NPCs com folga.
+static void serve_agents(sock_t fd) {
+    static char body[64 * 1024];
+    size_t n = game_agents_json(body, sizeof body);
+    http_reply(fd, "200 OK", "application/json", body, n);
+}
+
+// O painel: uma página só, sem arquivo à parte, que busca o /agentes a cada 2 s
+// e desenha uma tabela por cérebro. A barra de cada braço é a média dele
+// comparada com a maior; o braço de agora fica marcado com ▶ e o melhor em negrito.
+static const char PAINEL_HTML[] =
+    "<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'><title>Cananeia: agentes</title>"
+    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    "<style>"
+    "body{background:#0b1622;color:#d8e2ec;font:14px/1.4 monospace;margin:16px}"
+    "h1{font-size:18px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 6px;color:#ffd166}"
+    "table{border-collapse:collapse;margin-bottom:8px}"
+    "td,th{padding:2px 10px 2px 0;text-align:left;vertical-align:top;white-space:nowrap}"
+    "th{color:#8aa0b4;font-weight:normal}.best{font-weight:bold;color:#fff}.dim{color:#8aa0b4}"
+    ".bar{display:inline-block;height:9px;background:#4ecdc4;margin-right:6px}.neg{background:#ff6b6b}"
+    ".card{display:inline-block;border:1px solid #23384c;padding:8px 12px;margin:0 10px 10px 0;vertical-align:top}"
+    "</style></head><body>"
+    "<h1>O que os agentes estão pensando</h1>"
+    "<div class='dim' id='info'>carregando...</div>"
+    "<h2>Bosses</h2><div id='bosses'></div>"
+    "<h2>Piratas</h2><div id='piratas'></div>"
+    "<h2>Pescadores NPC</h2><div id='npcs'></div>"
+    "<script>"
+    // Uma tabela de braços: nome, barra da média, média, vezes.
+    "function arms(names,b,unit){"
+    " var max=Math.max.apply(null,b.medias.map(Math.abs).concat([0.01]));"
+    " var h='<table><tr><th></th><th>média ('+unit+')</th><th></th><th>vezes</th></tr>';"
+    " names.forEach(function(n,i){var v=b.medias[i],w=Math.round(Math.abs(v)/max*120);"
+    "  h+='<tr'+(i==b.melhor?\" class='best'\":'')+'><td>'+(i==b.atual?'▶ ':'  ')+n+'</td>'"
+    "   +\"<td><span class='bar\"+(v<0?' neg':'')+\"' style='width:\"+w+\"px'></span></td>\""
+    "   +'<td>'+v.toFixed(2)+'</td><td>'+b.vezes[i]+'</td></tr>';});"
+    " return h+'</table><div class=dim>explora '+Math.round(b.epsilon*100)+'% das vezes</div>';}"
+    "function esc(s){return String(s).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}"
+    "function draw(a){"
+    " document.getElementById('info').textContent='tick '+a.tick+' ('+Math.floor(a.tick/600)+' min de servidor), atualiza a cada 2 s';"
+    " var h='';a.bosses.forEach(function(b){var now=a.boss_agora&&a.boss_agora.nome==b.nome;"
+    "  b.atual=now?b.golpes.indexOf(a.boss_agora.golpe):-1;"
+    "  var g=now&&a.boss_agora.golpe?a.boss_agora.golpe+' ('+a.boss_agora.etapa+'), ':'';"
+    "  h+=\"<div class='card'><b>\"+b.nome+'</b>'+(now?' <span class=dim>no mar: '+g"
+    "   +'fase '+a.boss_agora.fase+', '+a.boss_agora.vida+'% de vida</span>':'')+arms(b.golpes,b,'pontos')+'</div>';});"
+    " document.getElementById('bosses').innerHTML=h;"
+    " var p=a.piratas;p.atual=-1;"
+    " h=\"<div class='card'><b>Irmandade</b> <span class=dim>\"+p.cacadas+' caçadas, afundaram '+p.afundaram+', afundados '+p.afundados+'</span>'"
+    "  +arms(p.jeitos,p,'R$ por caçada')+'</div>';"
+    " if(p.no_mar.length){h+=\"<table><tr><th>pirata</th><th>fazendo</th><th>atrás de</th><th>presa</th><th>porão</th><th>vida</th></tr>\";"
+    "  p.no_mar.forEach(function(q){var hunt=q.fase=='caçando'||q.fase=='saqueando';"
+    "   h+='<tr><td>'+esc(q.nome)+'</td><td>'+q.fase+'</td><td>'+(hunt?p.jeitos[q.jeito]:'-')+'</td><td>'"
+    "   +(q.presa?esc(q.presa):'-')+'</td><td>'+q.porao+'</td><td>'+q.vida+'%</td></tr>';});h+='</table>';}"
+    " else h+='<div class=dim>nenhum pirata no mar agora</div>';"
+    " document.getElementById('piratas').innerHTML=h;"
+    // NPCs: uma linha por NPC (são muitos). Nas médias, ▶ é a estratégia da
+    // viagem de agora e o negrito a melhor; embaixo, quantos acham cada uma a melhor.
+    " if(!a.npcs.length){document.getElementById('npcs').innerHTML='<div class=dim>nenhum pescador NPC no mar</div>';return;}"
+    " var votes=a.estrategias.map(function(){return 0;});"
+    " h='<table><tr><th>#</th><th>nome</th><th>mora no</th><th>fazendo</th>';"
+    " a.estrategias.forEach(function(e){h+='<th>'+e+'</th>';});"
+    " h+='<th>dinheiro</th><th>vida</th><th>explora</th></tr>';"
+    " a.npcs.forEach(function(n){votes[n.melhor]++;"
+    "  h+='<tr><td class=dim>'+n.id+'</td><td>'+esc(n.nome)+'</td><td>'+n.casa+'</td><td>'+n.fase+(n.explorou?' (testando)':'')+'</td>';"
+    "  n.medias.forEach(function(v,i){h+='<td'+(i==n.melhor?\" class='best'\":'')+'>'+(i==n.estrategia?'▶ ':'')+v.toFixed(0)"
+    "   +' <span class=dim>×'+n.vezes[i]+'</span></td>';});"
+    "  h+='<td>$'+n.dinheiro.toFixed(0)+'</td><td>'+n.vida+'%</td><td>'+Math.round(n.epsilon*100)+'%</td></tr>';});"
+    " h+='<tr><td></td><td class=dim colspan=3>acham melhor</td>';"
+    " votes.forEach(function(v){h+='<td class=best>'+v+'</td>';});"
+    " h+='<td colspan=3></td></tr></table><div class=dim>médias em R$ por minuto de viagem; ×N = quantas viagens com aquela estratégia</div>';"
+    " document.getElementById('npcs').innerHTML=h;}"
+    "function tick(){fetch('/agentes').then(function(r){return r.json();}).then(draw)"
+    " .catch(function(){document.getElementById('info').textContent='sem resposta do servidor';});}"
+    "tick();setInterval(tick,2000);"
+    "</script></body></html>";
+
 static void serve_file(sock_t fd, const char *url) {
     char path[512];
     if (!strcmp(url, "/")) url = "/index.html";
@@ -224,6 +303,14 @@ static int handle_http(int c) {
 
     if (!strcmp(url, "/status")) {
         serve_status(cl->fd);
+        return 0;
+    }
+    if (!strcmp(url, "/agentes")) {
+        serve_agents(cl->fd);
+        return 0;
+    }
+    if (!strcmp(url, "/painel")) {
+        http_reply(cl->fd, "200 OK", "text/html; charset=utf-8", PAINEL_HTML, sizeof PAINEL_HTML - 1);
         return 0;
     }
     if (strcmp(url, "/ws") != 0 || !key) {

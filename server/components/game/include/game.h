@@ -32,6 +32,10 @@ int game_add_npcs(int n);       // põe até n pescadores NPC no porto; devolve 
 void game_adaptive_market(int on); // procura dos balcões pelo que recebem (1, o padrão) ou por sorteio (0, a v1.2)
 void game_village_npcs(int n);  // quantos NPCs moram em cada vila perto de gente (0 = nenhum, o padrão)
 size_t game_chunks(void);       // quantos chunks do mapa estão na memória (para o /status)
+// O que cada agente está pensando agora (rota /agentes), em JSON: os
+// pescadores NPC, os piratas e os bosses, com as médias de cada cérebro.
+// Escreve no máximo `cap` bytes (com o 0 do fim) e devolve quantos escreveu.
+size_t game_agents_json(char *buf, size_t cap);
 
 // Estratégias dos pescadores NPC: os "braços" do cérebro (brain.h).
 // "Casa" é o porto ou a vila onde o NPC mora.

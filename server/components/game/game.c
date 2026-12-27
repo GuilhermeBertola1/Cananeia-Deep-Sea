@@ -10,6 +10,8 @@
 #include "weapon.h"
 #include "brain.h"
 #include "path.h"
+#include <stdarg.h>
+#include <stdio.h>
 
 #define MAX_SCHOOLS 288 // até 36 por barco (no Recife), com 8 barcos espalhados
 #define PASSIVE_CATCH_PCT 6 // chance por tick em movimento
@@ -5057,6 +5059,137 @@ void game_save_all(void) {
 }
 
 size_t game_chunks(void) { return chunks_count(); }
+
+// --- o que os agentes estão pensando (rota /agentes) ----------------------------
+//
+// Um retrato só de leitura dos cérebros, para estudar e para o painel do
+// servidor de teste. Cada cérebro vai com o mesmo formato:
+//   "medias": a média de cada braço (na unidade da recompensa dele),
+//   "vezes": quantas vezes cada braço foi jogado,
+//   "epsilon": a chance de explorar agora (0 a 1), "melhor": o braço de maior média.
+// Unidades: NPC em reais por minuto de viagem; pirata em reais por caçada;
+// boss em pontos (10 × dano dado menos o dano levado, por golpe).
+
+static const char *NPC_STRATEGY_NAMES[NPC_STRATEGIES] = {"perto de casa", "caça cardume", "estoque cheio", "vende na vila"};
+static const char *NPC_PHASE_NAMES[] = {"indo", "pescando", "voltando"};
+static const char *PIRATE_ARM_NAMES[PIRATE_ARMS] = {"o mais rico", "o mais fraco", "o mais sozinho"};
+static const char *PIRATE_PHASE_NAMES[] = {"rondando", "caçando", "saqueando", "fugindo"};
+static const char *BOSS_NAMES[BOSS_COUNT] = {"", "Megalodon", "Kraken", "Cthulhu"};
+static const char *BMOVE_NAMES[] = {"", "investida", "mergulho", "frenesi", "tentáculos", "disparada",
+                                    "tinta", "redemoinho", "anel", "chamado", "olhar"};
+static const char *BSTAGE_NAMES[] = {"", "chegando", "avisando", "batendo", "descansando"};
+
+// Um escritor de texto que nunca passa do fim do buffer (o que não cabe some).
+typedef struct {
+    char *buf;
+    size_t cap, len;
+} json_t;
+
+static void jput(json_t *j, const char *fmt, ...) {
+    if (j->len + 1 >= j->cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(j->buf + j->len, j->cap - j->len, fmt, ap);
+    va_end(ap);
+    if (n > 0) j->len = j->len + (size_t)n < j->cap ? j->len + (size_t)n : j->cap - 1;
+}
+
+// Um texto entre aspas, com " e \ escapados (os nomes já são validados, mas não custa).
+static void jstr(json_t *j, const char *s) {
+    jput(j, "\"");
+    for (; *s; s++) jput(j, *s == '"' || *s == '\\' ? "\\%c" : "%c", *s);
+    jput(j, "\"");
+}
+
+// Um cérebro: medias (divididas por `unit` para virar reais ou pontos), vezes, epsilon e melhor.
+static void jbrain(json_t *j, const brain_t *b, int unit) {
+    jput(j, "\"medias\":[");
+    for (int k = 0; k < b->arms; k++) jput(j, "%s%.2f", k ? "," : "", (double)b->value[k] / unit);
+    jput(j, "],\"vezes\":[");
+    for (int k = 0; k < b->arms; k++) jput(j, "%s%u", k ? "," : "", b->tries[k]);
+    jput(j, "],\"epsilon\":%.3f,\"melhor\":%d,\"explorou\":%d", b->epsilon / 1000.0, brain_best(b), b->explored);
+}
+
+// Uma lista de nomes em JSON.
+static void jnames(json_t *j, const char *key, const char *const *names, int n) {
+    jput(j, "\"%s\":[", key);
+    for (int k = 0; k < n; k++) {
+        if (k) jput(j, ",");
+        jstr(j, names[k]);
+    }
+    jput(j, "]");
+}
+
+size_t game_agents_json(char *buf, size_t cap) {
+    json_t j = {.buf = buf, .cap = cap};
+    if (cap) buf[0] = 0;
+    jput(&j, "{\"tick\":%u,", g.tick);
+
+    // Pescadores NPC: cada um tem o seu cérebro.
+    jnames(&j, "estrategias", NPC_STRATEGY_NAMES, NPC_STRATEGIES);
+    jput(&j, ",\"npcs\":[");
+    int first = 1;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        const player_t *p = &g.players[slot];
+        if (p->state != SLOT_PLAYING || !p->ai || is_pirate(slot)) continue;
+        const npc_t *n = npc_of(slot);
+        int home = npc_home_shop(n);
+        jput(&j, "%s{\"id\":%d,\"nome\":", first ? "" : ",", slot);
+        jstr(&j, prof(p)->name);
+        jput(&j, ",\"casa\":\"%s\",\"fase\":\"%s\",\"estrategia\":%d,\"dinheiro\":%.2f,\"porao\":%d,\"vida\":%d,",
+             home > 0 ? "vila" : "porto", NPC_PHASE_NAMES[n->phase], n->brain.current, prof(p)->money / 100.0,
+             hold_count(p), hp(p) * 100 / hp_max(p));
+        jbrain(&j, &n->brain, 100);
+        jput(&j, "}");
+        first = 0;
+    }
+
+    // Piratas: um cérebro só, e os que estão no mar agora.
+    jput(&j, "],\"piratas\":{");
+    jnames(&j, "jeitos", PIRATE_ARM_NAMES, PIRATE_ARMS);
+    jput(&j, ",\"cacadas\":%u,\"afundaram\":%u,\"afundados\":%u,", g.pirate_hunts, g.pirate_kills, g.pirates_sunk);
+    jbrain(&j, &g.pirate_brain, 100);
+    jput(&j, ",\"no_mar\":[");
+    first = 1;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        if (!is_pirate(slot)) continue;
+        const player_t *p = &g.players[slot];
+        const npc_t *n = npc_of(slot);
+        jput(&j, "%s{\"id\":%d,\"nome\":", first ? "" : ",", slot);
+        jstr(&j, prof(p)->name);
+        jput(&j, ",\"fase\":\"%s\",\"jeito\":%d,\"presa\":", PIRATE_PHASE_NAMES[n->phase], n->arm);
+        if (n->phase == PIRATE_HUNT && n->prey >= 0) jstr(&j, prof(&g.players[n->prey])->name);
+        else jput(&j, "null");
+        jput(&j, ",\"porao\":%d,\"vida\":%d}", hold_count(p), hp(p) * 100 / hp_max(p));
+        first = 0;
+    }
+
+    // Bosses: um cérebro por tipo, e o que está no mar agora (se tiver).
+    jput(&j, "]},\"bosses\":[");
+    for (int k = 1; k < BOSS_COUNT; k++) {
+        const char *moves[BOSS_MOVES_MAX];
+        for (int m = 0; m < BOSS_MOVES[k].count; m++) moves[m] = BMOVE_NAMES[BOSS_MOVES[k].m[m].move];
+        jput(&j, "%s{\"nome\":", k > 1 ? "," : "");
+        jstr(&j, BOSS_NAMES[k]);
+        jput(&j, ",");
+        jnames(&j, "golpes", moves, BOSS_MOVES[k].count);
+        jput(&j, ",");
+        jbrain(&j, &g.boss_brain[k], 1);
+        jput(&j, "}");
+    }
+    jput(&j, "],\"boss_agora\":");
+    const boss_t *b = &g.boss;
+    if (b->kind) {
+        jput(&j, "{\"nome\":");
+        jstr(&j, BOSS_NAMES[b->kind]);
+        jput(&j, ",\"golpe\":\"%s\",\"etapa\":\"%s\",\"fase\":%d,\"vida\":%d,\"golpes_dados\":%u}", BMOVE_NAMES[b->move],
+             BSTAGE_NAMES[b->stage], b->phase, b->hp_max ? b->hp * 100 / b->hp_max : 0, b->move_count);
+    } else {
+        jput(&j, "null");
+    }
+    jput(&j, "}");
+    return j.len;
+}
 
 int game_online(void) {
     int n = 0;

@@ -107,6 +107,8 @@ O primeiro testa o servidor do PC com 8 robôs por 5 minutos; o segundo, o ESP32
 
 A saúde do servidor fica em http://192.168.4.1/status (ou http://localhost:8080/status no PC): tempo ligado, jogadores, memória livre (`heap_free`) e a menor até agora (`heap_min`), tick médio e mais lento, ticks atrasados e envios que falharam. No ESP32 a mesma linha sai no monitor serial a cada minuto.
 
+No servidor do PC, http://localhost:8080/painel mostra o que os agentes estão pensando, atualizando a cada 2 s: os golpes que cada boss prefere, como os piratas escolhem a presa e o que cada pescador NPC aprendeu sobre onde pescar e vender, com a média de cada escolha e quantas vezes ela foi testada. Os mesmos dados saem em JSON em http://localhost:8080/agentes, para estudar.
+
 ## Contribuindo
 
 Veja o [ROADMAP.md](ROADMAP.md). Commits no padrão Conventional Commits, em português, e toda mudança passa pela revisão do Bertola antes de entrar na `main`.
