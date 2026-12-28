@@ -19,7 +19,10 @@
 //   sim 8 60 1337 b.csv 0 0   -> sem NPC nenhum (igual ao passo 1)
 //   sim 8 240 1337 c.csv 8 6 1 -> e os capitães pedem entregas no quadro de favores
 //   sim 8 240 1337 d.csv 8 6 0 0 -> procura dos balcões por sorteio, como na v1.2 (1 = adaptativa, o padrão)
-// Os capitães pescam perto do porto: só as vilas a até 300 células dele ganham NPCs.
+//   sim 8 60 1337 e.csv 8 6 0 1 250 -> os capitães pescam a até 250 células do cais (o padrão é 80)
+// Perto do porto (o padrão), só as vilas a até 300 células ganham NPCs, e não
+// aparece pirata (eles nascem a 120 células ou mais). Mais longe, os capitães
+// encontram jacaré, barracuda, orca e piratas: no fim sai quem afundou eles.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +32,7 @@
 #include "protocol.h"
 
 #define PASSWORD "capitao123"
-#define WANDER_RANGE 80 // o capitão pesca a até 80 células do cais
+static int wander_range = 80; // o capitão pesca a até 80 células do cais (o 9º argumento muda)
 #define FULL_PCT 80     // com o porão 80% cheio, volta para vender
 
 typedef enum { GO_FISH = 0, GO_HOME } plan_t;
@@ -56,6 +59,15 @@ static unsigned errors;
 static int favors; // 1 = os capitães pedem entregas no quadro de favores
 static uint32_t tick; // nosso relógio: o jogo não usa o relógio de verdade
 
+// O que aconteceu com os capitães (passo 12), pelos S_EVENT que eles recebem.
+static uint8_t is_pirate_id[MAX_PLAYERS]; // pelo S_PLAYER (tipo 2 = pirata)
+static struct {
+    unsigned deaths_pirate, deaths_pred[PRED_KINDS], deaths_boss, deaths_other;
+    unsigned bites[PRED_KINDS]; // mordidas, queimaduras e botes, por bicho
+    unsigned stolen;            // peixes que as barracudas roubaram
+} hits;
+static const char *PRED_NAME[PRED_KINDS] = {"tubarão", "navio fantasma", "boto", "água-viva", "barracuda", "jacaré", "orca"};
+
 static uint32_t rng;
 static uint32_t rnd(void) {
     rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5;
@@ -81,6 +93,23 @@ static void on_send(int slot, const uint8_t *m, size_t len) {
     case S_ERROR:
         errors++;
         fprintf(stderr, "capitão %d recebeu S_ERROR %d\n", by_slot[slot] + 1, len > 1 ? m[1] : -1);
+        break;
+    case S_PLAYER: // u8 id, u8 cor, u8 tipo, ...
+        if (len >= 4 && m[1] < MAX_PLAYERS) is_pirate_id[m[1]] = m[3] == 2;
+        break;
+    case S_EVENT: // u8 tipo, u8 espécie, u16 qtd, u32 valor
+        if (len < 3) break;
+        if (m[1] == EV_DIED) {
+            uint8_t k = m[2];
+            if (k < MAX_PLAYERS && is_pirate_id[k]) hits.deaths_pirate++;
+            else if (k >= KILLER_BOSS) hits.deaths_boss++;
+            else if (k >= KILLER_PREDATOR && k - KILLER_PREDATOR < PRED_KINDS) hits.deaths_pred[k - KILLER_PREDATOR]++;
+            else hits.deaths_other++;
+        } else if (m[1] == EV_BITTEN && m[2] < PRED_KINDS) {
+            hits.bites[m[2]]++;
+        } else if (m[1] == EV_FISH_STOLEN) {
+            hits.stolen++;
+        }
         break;
     case S_STATE:
         // u8 op, u32 tick, u16 x, u16 y, u8 fração x, u8 fração y, u16 proa, u16 velocidade
@@ -168,7 +197,7 @@ static void think(captain_t *c) {
         } else {
             // Pesca andando (a pesca passiva só acontece com o barco andando).
             // Longe demais do cais, vira para ele; senão muda de rumo às vezes.
-            int far = abs(c->x - DOCK_X) > WANDER_RANGE || abs(c->y - DOCK_Y) > WANDER_RANGE;
+            int far = abs(c->x - DOCK_X) > wander_range || abs(c->y - DOCK_Y) > wander_range;
             if (far) steer(c, sign(DOCK_X - c->x), sign(DOCK_Y - c->y));
             else if (stuck || rnd() % 6 == 0) random_heading(c);
             return;
@@ -234,6 +263,7 @@ int main(int argc, char **argv) {
     int per_village = argc > 6 ? atoi(argv[6]) : 6;
     favors = argc > 7 ? atoi(argv[7]) : 0;
     int adaptive = argc > 8 ? atoi(argv[8]) : 1;
+    if (argc > 9) wander_range = atoi(argv[9]);
     if (n_caps < 0) n_caps = 0;
     if (n_caps > HUMAN_SLOTS) n_caps = HUMAN_SLOTS;
     if (minutes < 1) minutes = 1;
@@ -284,6 +314,20 @@ int main(int argc, char **argv) {
     if (s.favors_posted)
         printf("Favores: %u pedidos, %u cumpridos (%u por NPCs), %u venceram o prazo\n", s.favors_posted,
                s.favors_done, s.favors_by_npc, s.favors_expired);
+    unsigned deaths = hits.deaths_pirate + hits.deaths_boss + hits.deaths_other;
+    for (int k = 0; k < PRED_KINDS; k++) deaths += hits.deaths_pred[k];
+    printf("Capitães afundados: %u (piratas %u, bosses %u, outros %u", deaths, hits.deaths_pirate, hits.deaths_boss,
+           hits.deaths_other);
+    for (int k = 0; k < PRED_KINDS; k++)
+        if (hits.deaths_pred[k]) printf(", %s %u", PRED_NAME[k], hits.deaths_pred[k]);
+    printf(")\nAtaques de bichos nos capitães:");
+    for (int k = 0; k < PRED_KINDS; k++)
+        if (hits.bites[k]) printf(" %s %u", PRED_NAME[k], hits.bites[k]);
+    printf(" | peixes roubados por barracuda: %u\n", hits.stolen);
+    if (s.pirate_hunts || s.pirates)
+        printf("Piratas: %u caçadas, afundaram %u barcos, %u afundados. Médias: rico $%.2f, fraco $%.2f, sozinho $%.2f\n",
+               s.pirate_hunts, s.pirate_kills, s.pirates_sunk, s.pirate_value[0] / 100.0, s.pirate_value[1] / 100.0,
+               s.pirate_value[2] / 100.0);
     printf("%d min de jogo em %.1f s (%.0fx mais rápido que o real)\n", minutes, secs, minutes * 60.0 / secs);
     return errors ? 1 : 0;
 }

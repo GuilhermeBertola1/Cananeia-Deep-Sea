@@ -65,14 +65,18 @@
 
 // Tubarões: rondam o mar fundo e caçam barcos fracos. Não entram no raso
 // nem nas zonas seguras, então a costa é um refúgio.
-#define MAX_PREDATORS 320 // por barco: uns 35 no Recife (tubarões, 2 manchas de água-viva e 2 cardumes de barracuda); 8 barcos, mais o navio fantasma
+#define MAX_PREDATORS 400 // por barco: uns 45 no Recife (tubarões, 2 manchas de água-viva e 3 cardumes de barracuda); 8 barcos, mais o navio fantasma
 #define PRED_SEND_MAX 40  // no S_STATE vão no máximo 40 bichos, para a mensagem caber em `out`
 #define SHARK_RESPAWN (15 * TICK_HZ) // a cada 15 s, um tubarão novo em cada barco que tiver menos
 #define SHARK_HP 40
 #define SHARK_BITE 8              // dano de cada mordida
 #define SHARK_BITE_EVERY 15       // ticks entre mordidas (1,5 s)
 #define SHARK_SENSE 15            // de quantas células ele sente a presa
-#define SHARK_WEAK_HP 120         // barco com menos vida que isso é presa
+// Barco com menos de 75% da vida é presa. Até o passo 12 era "menos de 120 de
+// vida", e o barco de fábrica (100) era presa desde que saía do porto: no sim,
+// os tubarões afundavam uns 5 capitães por hora perto do porto. Com 75%, as
+// mortes por tubarão caíram um terço, e as dos pescadores NPC para um quarto.
+#define SHARK_WEAK_PCT 75
 #define SHARK_SPEED_WANDER 3      // células por segundo, passeando
 #define SHARK_SPEED_CHASE 7       // e caçando: o barco de fábrica faz 5
 #define SHARK_BOUNTY_CENTS 1500   // $15 por tubarão afundado
@@ -104,15 +108,17 @@
 #define JELLY_BLOOM_MIN 6
 #define JELLY_BLOOM_MAX 10
 #define JELLY_BLOOM_R 4                 // raio da mancha
-// Barracuda (passo 8): cardumes de 3 a 5 no Recife e no Arquipélago. Não
-// quer afundar ninguém: cerca o barco que tem peixe no porão e rouba um
-// peixe por vez. Depois de roubar BARRACUDA_FULL, está satisfeita e vai embora.
+// Barracuda (passo 8): cardumes de 4 a 6 no Recife, no Arquipélago e no Mar
+// aberto. Não quer afundar ninguém: cerca o barco que tem peixe no porão e
+// rouba um peixe por vez. Depois de roubar BARRACUDA_FULL, está satisfeita e
+// vai embora. No passo 12 ficou mais forte (cardume maior, mais cardumes, vê
+// de mais longe e rouba mais): antes, no sim, roubava uns 3 peixes por hora.
 #define BARRACUDA_HP 15
-#define BARRACUDA_SENSE 12                  // de quantas células ela vê um barco com peixe
+#define BARRACUDA_SENSE 18                  // de quantas células ela vê um barco com peixe
 #define BARRACUDA_SPEED 9                   // células por segundo atrás do barco (o de fábrica faz 5)
 #define BARRACUDA_SPEED_WANDER 4
 #define BARRACUDA_STEAL_EVERY (2 * TICK_HZ) // cada uma rouba no máximo 1 peixe a cada 2 s
-#define BARRACUDA_FULL 3
+#define BARRACUDA_FULL 5                    // um cardume de 5 leva uns 25 peixes, se ninguém fugir
 #define BARRACUDA_BOUNTY_CENTS 500          // $5
 // Jacaré: espera parado no raso do Mangue. Barco a até GATOR_LUNGE_R células
 // leva o bote: ele corre por até 2 s, morde forte uma vez e volta devagar
@@ -126,9 +132,11 @@
 #define GATOR_SPEED_HOME 2
 #define GATOR_BOUNTY_CENTS 2500        // $25
 // Orca: no Abismo e, menos, no Mar aberto. Caça tubarão antes de barco, e
-// barco de qualquer vida. Quem atira nela vira o alvo. Com menos de
-// ORCA_FLEE_PCT da vida, foge e não ataca mais.
+// só caça barco ferido (com menos de ORCA_PREY_PCT da vida). Quem atira nela
+// vira o alvo, com qualquer vida. Com menos de ORCA_FLEE_PCT da vida, foge e
+// não ataca mais.
 #define ORCA_HP 120
+#define ORCA_PREY_PCT 60               // balanceamento (passo 12): caçando qualquer barco, a orca afundava demais
 #define ORCA_SENSE 20
 #define ORCA_SPEED 8
 #define ORCA_BITE 12                   // num barco
@@ -798,7 +806,7 @@ static const uint8_t BIOME_JELLY_BLOOMS[BIOME_COUNT] = {
 };
 // Cardumes de barracuda, jacarés e orcas por bolha.
 static const uint8_t BIOME_BARRACUDA_SCHOOLS[BIOME_COUNT] = {
-    [BIOME_ISLANDS] = 1, [BIOME_REEF] = 2,
+    [BIOME_ISLANDS] = 2, [BIOME_OPEN] = 1, [BIOME_REEF] = 3,
 };
 static const uint8_t BIOME_GATORS[BIOME_COUNT] = {
     [BIOME_MANGROVE] = 4,
@@ -2224,9 +2232,10 @@ static int boto_helps(const player_t *p) {
     return p->boto_grudge <= g.tick && pred_near(p, PRED_BOTO, BOTO_HELP);
 }
 
-// Presa: barco no jogo, com pouca vida, fora da zona segura e sem boto por perto.
+// Presa: barco no jogo, com menos de SHARK_WEAK_PCT da vida, fora da zona
+// segura e sem boto por perto.
 static int is_prey(const player_t *p) {
-    return p->state == SLOT_PLAYING && hp(p) < SHARK_WEAK_HP && !in_safe_zone(p->x, p->y) &&
+    return p->state == SLOT_PLAYING && hp(p) * 100 < hp_max(p) * SHARK_WEAK_PCT && !in_safe_zone(p->x, p->y) &&
            !pred_near(p, PRED_BOTO, BOTO_GUARD);
 }
 
@@ -2307,13 +2316,13 @@ static void spawn_jelly_bloom(const player_t *p) {
     }
 }
 
-// Um cardume de 3 a 5 barracudas na bolha do barco p (cell_near já sorteia fora da tela).
+// Um cardume de 4 a 6 barracudas na bolha do barco p (cell_near já sorteia fora da tela).
 static void spawn_barracudas(const player_t *p) {
     for (int tries = 0; tries < 200; tries++) {
         int x, y;
         cell_near(p->x, p->y, &x, &y);
         if (!tile_is_water(tile(x, y)) || in_safe_zone(x, y) || !far_from(x, y, PORT_X, PORT_Y, 50)) continue;
-        int n = 3 + (int)rnd_below(3);
+        int n = 4 + (int)rnd_below(3);
         for (int k = 0; k < n; k++) spawn_pred(PRED_BARRACUDA, x, y); // nascem juntas e se espalham
         return;
     }
@@ -2562,7 +2571,8 @@ static void update_orca(predator_t *pd) {
             for (int t = 0; t < MAX_PLAYERS; t++) {
                 const player_t *p = &g.players[t];
                 int dx = p->x - pd->x, dy = p->y - pd->y;
-                if (attackable(p) && dist2(dx, dy) < best) best = dist2(dx, dy), pd->target = (int8_t)t;
+                if (attackable(p) && hp(p) * 100 < hp_max(p) * ORCA_PREY_PCT && dist2(dx, dy) < best)
+                    best = dist2(dx, dy), pd->target = (int8_t)t;
             }
         }
     }
@@ -2685,7 +2695,7 @@ static void update_predators(void) {
             if (n[PRED_SHARK] < BIOME_SHARKS[biome]) spawn_shark(p);
             if (n[PRED_BOTO] + 2 <= BIOME_BOTOS[biome]) spawn_botos(p);
             if (n[PRED_JELLY] < BIOME_JELLY_BLOOMS[biome] * JELLY_BLOOM_MIN) spawn_jelly_bloom(p);
-            if (n[PRED_BARRACUDA] < BIOME_BARRACUDA_SCHOOLS[biome] * 3) spawn_barracudas(p);
+            if (n[PRED_BARRACUDA] < BIOME_BARRACUDA_SCHOOLS[biome] * 4) spawn_barracudas(p);
             if (n[PRED_GATOR] < BIOME_GATORS[biome]) spawn_gator(p);
             if (n[PRED_ORCA] < BIOME_ORCAS[biome]) spawn_orca(p);
         }
@@ -3734,6 +3744,7 @@ static void place_armory(void) {
 #define NPC_TOW_CENTS 5000                 // o reboque até em casa custa $50
 #define NPC_VILLAGE_LIVE 300  // vila a até 300 células de alguém: os NPCs dela vão para o mar
 #define NPC_VILLAGE_LEAVE 500 // ninguém a até 500 da vila nem do barco: o NPC vai embora
+#define NPC_PIRATE_SLOTS 4    // os NPCs de vila não ocupam os últimos 4 slots: ficam para os piratas (PIRATE_MAX)
 
 static const char *NPC_NAMES[NPC_MAX] = {
     "Seu Ze", "Dona Cida", "Tonho", "Biu", "Neca", "Dito", "Juca", "Lia",
@@ -4184,6 +4195,13 @@ static void npc_remove(int slot) {
     g.npc_left++;
 }
 
+// Quantos slots de NPC estão livres agora.
+static int free_npc_slots(void) {
+    int n = 0;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) n += g.players[slot].state == SLOT_FREE;
+    return n;
+}
+
 // Tem alguém (gente) a até `r` células de (x, y)?
 static int human_within(int x, int y, int r) {
     for (int i = 0; i < HUMAN_SLOTS; i++) {
@@ -4213,6 +4231,7 @@ static void npc_villages(void) {
     for (int v = 0; v < g.village_count; v++) {
         const village_t *vi = &g.villages[v];
         if (count[v] >= g.npc_per_village || !human_within(vi->x, vi->y, NPC_VILLAGE_LIVE)) continue;
+        if (free_npc_slots() <= NPC_PIRATE_SLOTS) return; // os últimos slots ficam para os piratas
         if (npc_spawn(vi->x, vi->y, 1) < 0) return; // sem slot livre
     }
 }
@@ -4244,7 +4263,7 @@ void game_adaptive_market(int on) { g.fixed_demand = !on; }
 // Ferido, o pirata foge e some no horizonte. Afundado, larga a bag (o porão,
 // com o saque) e o porto paga a recompensa para quem afundou.
 
-#define PIRATE_MAX 4                      // piratas no mar ao mesmo tempo
+#define PIRATE_MAX NPC_PIRATE_SLOTS       // piratas no mar ao mesmo tempo (4)
 #define PIRATE_FIRST (5 * 60 * TICK_HZ)   // o primeiro só depois de 5 min de servidor
 #define PIRATE_RESPAWN (2 * 60 * TICK_HZ) // depois, no máximo um novo a cada 2 min
 #define PIRATE_MIN_PORT 120               // só aparece para quem está a 120 células ou mais do porto
@@ -4499,6 +4518,11 @@ static int pirate_spawn(int x, int y) {
         while (item_info(gun).rarity != RARITY_COMMON);
         pr->bag[0] = gun;
         pr->equipped[EQUIP_WEAPON] = 1;
+        // Barco um nível acima do de fábrica (passo 12): a vela 1 deixa ele um
+        // pouco mais rápido que quem começa (6 contra 5), e o casco 1 dá 125 de
+        // vida. Sem isso o pirata não alcançava ninguém e os tubarões afundavam
+        // quase todos.
+        pr->boat[PART_SAIL] = 1, pr->boat[PART_HULL] = 1, pr->boat[PART_RUDDER] = 1;
         *p = (player_t){.state = SLOT_PLAYING, .ai = 1, .profile = i, .x = x, .y = y};
         update_stats(p);
         int cargo = PIRATE_CARGO_MIN + (int)rnd_below(PIRATE_CARGO_MAX - PIRATE_CARGO_MIN + 1);

@@ -107,6 +107,16 @@ int main(void) {
     check(pi >= 0 && weapon(&g.players[pi]) && hold_count(&g.players[pi]) >= PIRATE_CARGO_MIN, "tem canhão e saque no porão");
     ticks(5 * TICK_HZ);
     check(count_pirates() == 1, "só um por vez (espera PIRATE_RESPAWN)");
+    check(pi >= 0 && g.players[pi].speed > BASE_SPEED && !is_prey(&g.players[pi]),
+          "barco do pirata um nível acima: mais rápido que o de fábrica e fora da mira do tubarão");
+
+    // --- os NPCs de vila deixam slots para os piratas ---
+    clear_sea();
+    put_boat(p, PORT_X, PORT_Y);
+    game_village_npcs(NPC_MAX); // vilas querendo todos os slots
+    ticks(90 * TICK_HZ);
+    check(free_npc_slots() == NPC_PIRATE_SLOTS, "vila cheia de NPC: os últimos 4 slots ficam livres para os piratas");
+    game_village_npcs(0);
 
     // --- escolher a presa ---
     // Três NPCs perto do pirata: um rico, um machucado e um longe dos outros.

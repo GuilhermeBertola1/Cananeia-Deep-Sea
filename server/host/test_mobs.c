@@ -359,13 +359,18 @@ int main(void) {
     check(!g.predators[sk].alive, "a orca caça e afunda o tubarão");
     check(hp(p) == hp1, "enquanto isso, o barco longe fica em paz");
 
-    // Sem tubarão, vai atrás do barco, de qualquer vida.
+    // Sem tubarão: barco inteiro ela deixa em paz; ferido, ela caça (passo 12).
     clear_predators();
     put_boat(p, ox, oy);
     oc = spawn_pred(PRED_ORCA, ox + 8, oy);
     hp1 = hp(p);
     ticks(5 * TICK_HZ);
-    check(hp(p) <= hp1 - ORCA_BITE, "sem tubarão, a orca vai atrás do barco e morde");
+    check(hp(p) == hp1 && g.predators[oc].target < 0, "barco inteiro: a orca não caça");
+    prof(p)->damage = (uint16_t)(hp_max(p) / 2); // metade da vida, abaixo dos 60%
+    update_stats(p);
+    hp1 = hp(p);
+    ticks(5 * TICK_HZ);
+    check(hp(p) <= hp1 - ORCA_BITE, "barco ferido, sem tubarão: a orca vai atrás e morde");
 
     // Quem atira vira o alvo.
     clear_predators();
