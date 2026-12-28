@@ -86,23 +86,24 @@ night_amount :: proc() -> f32 {
 	return f32(clamp(-day * 1.4, 0, 1))
 }
 
-// Escurece a tela, menos onde há luz. (ox, oy) = célula no canto da tela.
-draw_night :: proc(ox, oy: i32) {
+// Escurece a tela, menos onde há luz. (ox, oy) = célula no canto da tela, shift = os
+// pixels que a câmera andou além dela.
+draw_night :: proc(ox, oy: i32, shift: [2]f32) {
 	night := night_amount()
 	if night <= 0 do return
 
 	ls: Lights
 	// A lanterna treme um pouco, como uma chama.
 	flicker := f32(1 + 0.04 * math.sin(rl.GetTime() * 13) + 0.03 * math.sin(rl.GetTime() * 7.3))
-	add_light(&ls, ox, oy, s.x, s.y, LANTERN_R * flicker, NO_BEAM)
-	for b in s.boats[:s.boat_count] do add_light(&ls, ox, oy, b.x, b.y, BOAT_LIGHT_R, NO_BEAM)
+	add_light(&ls, ox, oy, shift, s.pos, LANTERN_R * flicker, NO_BEAM)
+	for b in s.boats[:s.boat_count] do add_light(&ls, ox, oy, shift, s.boat_pos[b.id], BOAT_LIGHT_R, NO_BEAM)
 	// Faróis: no cais do porto e no de cada vila, cada um com o facho num ângulo.
 	spin := f32(math.mod(rl.GetTime() * BEAM_SPEED, math.TAU))
-	add_light(&ls, ox, oy, DOCK_X, DOCK_Y, LIGHTHOUSE_R, spin)
+	add_light(&ls, ox, oy, shift, {DOCK_X, DOCK_Y}, LIGHTHOUSE_R, spin)
 	k: f32 = 1
 	for m in s.marks[:s.mark_count] {
 		if m.kind != MARK_VILLAGE do continue
-		add_light(&ls, ox, oy, m.x, m.y, LIGHTHOUSE_R, f32(math.mod(f64(spin + k * 2.1), math.TAU)))
+		add_light(&ls, ox, oy, shift, {f32(m.x), f32(m.y)}, LIGHTHOUSE_R, f32(math.mod(f64(spin + k * 2.1), math.TAU)))
 		k += 1
 	}
 
@@ -122,12 +123,12 @@ Lights :: struct {
 	count: i32,
 }
 
-// Uma luz na célula (x, y) do mundo, convertida para px na tela.
+// Uma luz em pos (células do mundo, com fração), convertida para px na tela.
 @(private = "file")
-add_light :: proc(ls: ^Lights, ox, oy, x, y: i32, r, beam: f32) {
+add_light :: proc(ls: ^Lights, ox, oy: i32, shift, pos: [2]f32, r, beam: f32) {
 	if ls.count >= MAX_LIGHTS do return
-	px := f32((x - ox) * CELL_W + CELL_W / 2)
-	py := f32((y - oy) * CELL_H + CELL_H / 2)
+	px := (pos.x - f32(ox)) * CELL_W - shift.x + CELL_W / 2
+	py := (pos.y - f32(oy)) * CELL_H - shift.y + CELL_H / 2
 	ls.data[ls.count] = {px, py, r, beam}
 	ls.count += 1
 }

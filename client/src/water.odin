@@ -102,12 +102,13 @@ water_begin :: proc() {
 }
 
 // Fecha a textura e desenha ela na tela passando pelo shader.
-// (ox, oy) = célula do mundo no canto superior esquerdo da tela.
-water_end :: proc(ox, oy: i32) {
+// (ox, oy) = célula do mundo no canto superior esquerdo da tela, e shift = quantos
+// pixels a câmera andou além dela (o mundo desliza liso com o barco).
+water_end :: proc(ox, oy: i32, shift: [2]f32) {
 	rl.EndTextureMode()
 	tex := water.target.texture
 	size := [2]f32{f32(tex.width), f32(tex.height)}
-	offset := [2]f32{f32(ox * CELL_W), f32(oy * CELL_H)}
+	offset := [2]f32{f32(ox * CELL_W) + shift.x, f32(oy * CELL_H) + shift.y}
 	// O tempo dá a volta a cada 1000 s para não perder precisão no celular.
 	now := rl.GetTime()
 	time := f32(now - 1000 * f64(int(now / 1000)))

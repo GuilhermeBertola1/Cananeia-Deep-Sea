@@ -1,5 +1,34 @@
 # Changelog
 
+## v1.3.0 (2026-12-27): agentes adaptativos
+
+- **Simulação sem rede** (`server/host/sim`): o núcleo do jogo roda direto, sem WebSocket e sem esperar o relógio, e 1 hora de jogo passa em uns 5 s. Capitães de teste falam com o jogo pelas mesmas mensagens do cliente, e a cada minuto sai uma linha no CSV com a economia, os NPCs e os piratas. Mesma semente, mesmo resultado. Os capitães podem pescar longe (9º argumento), e no fim o `sim` diz quem afundou eles
+- **Cérebro comum** (`brain.c`): um bandido multibraço ε-guloso, em inteiros e com o sorteio próprio, que os NPCs, os piratas e os bosses usam. Tem teste (`test_brain`)
+- **Pescadores NPC**: barcos de verdade, com as mesmas regras de quem joga, que moram no porto ou nas vilas perto de gente. Cada um escolhe a estratégia da viagem (perto de casa, caçar cardume, estoque cheio ou vender na vila) pelo lucro por minuto. Desviam de água-viva e voltam para casa quando um bicho ou pirata caça eles. O cliente desenha o NPC de outra cor, com a estratégia de perto
+- **Quadro de favores**: entrega, escolta e socorro, com a recompensa em garantia, prazo e reputação. Os NPCs aceitam as entregas que ninguém pegou
+- **Procura dos balcões**: a cada 10 min, cada balcão ajusta o quanto paga por espécie pelo que recebeu, e a pressão de venda escorre para os balcões vizinhos
+- **Bosses adaptativos**: cada golpe é avisado antes (o cliente desenha onde vai bater), abaixo de metade da vida entra a fase 2 com um golpe a mais, e um cérebro por tipo de boss escolhe o golpe pelo que funcionou contra a turma, de uma aparição para a outra
+- **Bichos novos**, cada um no seu bioma:
+  - boto-cinza (`n`, Baía, Mangue e Arquipélago): nada junto, deixa a pesca 50% melhor e espanta tubarão; atirar num deixa os botos bravos, e matar um dá multa e tira reputação
+  - água-viva (`*`, mar aberto): manchas que boiam com a corrente, queimam e deixam o barco lento
+  - barracuda (`-`, Recife, Arquipélago e mar aberto): cardumes que roubam peixe do porão
+  - jacaré (`=`, raso do Mangue): espera parado e dá o bote
+  - orca (`M`, Abismo): caça tubarão e barco ferido, e foge quando está ferida
+- **Piratas**: barcos vermelhos com canhão, que aparecem para quem está longe do porto. Escolhem a presa (a mais rica, a mais fraca ou a mais sozinha) com um cérebro só para todos, afundam, levam a bag da presa e fogem feridos. Afundar um paga $80 e deixa o saque boiando
+- **Movimento contínuo**: a posição do barco vai em 1/256 de célula e a proa é um ângulo, com leme e acelerador. As setas continuam funcionando, e o `C_STEER` dirige como num barco de verdade (para robôs e para a v1.4). O cliente desliza o barco e a câmera entre as células
+- **Sons** novos: queimadura, bote, barracuda roubando, sopro do boto, e o aviso de orca e de pirata à vista
+- **Painel dos agentes**: no servidor do PC, `/painel` mostra o que cada boss, os piratas e cada pescador NPC aprenderam, com as médias e quantas vezes cada escolha foi testada. O JSON sai em `/agentes`
+- **Balanceamento pela simulação** (8 capitães sem arma, de 3 a 16 sementes, perto do porto e a até 250 células dele):
+  - a orca só caça barco com menos de 60% da vida (ou quem atirou nela): antes ela afundava até 34 capitães, agora 9
+  - o tubarão só caça barco com menos de 75% da vida (antes, menos de 120 de vida, e o barco de fábrica tem 100): em 16 sementes perto do porto, os capitães afundados por tubarão caíram um terço e os pescadores NPC afundados, de 677 para 184
+  - a barracuda ficou mais forte: cardumes de 4 a 6 (eram 3 a 5), mais cardumes (3 no Recife, 2 no Arquipélago e agora 1 no Mar aberto), vê de 18 células (eram 12) e cada uma rouba até 5 peixes (eram 3). Um cardume leva uns 28 peixes de um barco parado e uns 6 de quem foge logo; no sim, os peixes roubados passaram de 42 para 256 em 16 rodadas de 1 h com 8 capitães perto do porto
+  - os NPCs de vila deixam os últimos 4 slots livres: numa das sementes as vilas ocupavam todos e nenhum pirata nascia
+  - o barco do pirata é um nível acima do de fábrica (vela, casco e leme 1): antes os tubarões afundavam quase todos os piratas e eles não alcançavam ninguém
+- **Robôs** (`bots`): no fim, mostram quem afundou os robôs (piratas, bichos, bosses ou gente) e quantos peixes as barracudas roubaram
+- Testes novos: `test_brain`, `test_favors`, `test_market`, `test_boss`, `test_mobs`, `test_steer` e `test_pirates`
+- Protocolo versão 18 (era 11 na v1.2): o tipo e a estratégia do barco no `S_PLAYER` (NPC e pirata), o quadro de favores, os golpes dos bosses no `S_STATE`, os bichos 2 a 6, a posição fracionada e a proa no `S_STATE`, o `C_STEER` e os eventos 49 a 57
+- Os perfis da v1.2 continuam valendo: a reputação e a garantia dos favores entraram no fim do `profile_t`
+
 ## v1.2.0 (2026-11-14): mapa procedural
 
 - **Mundo de 65536 × 65536**, gerado pela semente dos dois lados e só onde tem barco perto. O servidor guarda o mar em chunks de 64 × 64 e o cliente guarda os que viu por último. O minimapa e o mapa grande andam junto com o barco

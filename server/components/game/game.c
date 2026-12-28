@@ -8,6 +8,10 @@
 #include "password.h"
 #include "boat.h"
 #include "weapon.h"
+#include "brain.h"
+#include "path.h"
+#include <stdarg.h>
+#include <stdio.h>
 
 #define MAX_SCHOOLS 288 // até 36 por barco (no Recife), com 8 barcos espalhados
 #define PASSIVE_CATCH_PCT 6 // chance por tick em movimento
@@ -21,7 +25,7 @@
 #define CHEST_PER_MILLE 4
 #define SAVE_EVERY (30 * TICK_HZ)
 #define RANK_SIZE 10
-#define MAX_SHOTS 32
+#define MAX_SHOTS 64
 #define MAX_DROPS 32
 #define DROP_LIFE (5 * 60 * TICK_HZ) // bag e coroa somem do mar em 5 minutos
 // Posição do tiro em 1/256 de célula, para andar em qualquer ângulo só com inteiros.
@@ -61,16 +65,85 @@
 
 // Tubarões: rondam o mar fundo e caçam barcos fracos. Não entram no raso
 // nem nas zonas seguras, então a costa é um refúgio.
-#define MAX_PREDATORS 68          // até 8 tubarões por barco (no Abismo) com 8 barcos, mais o navio fantasma
+#define MAX_PREDATORS 400 // por barco: uns 45 no Recife (tubarões, 2 manchas de água-viva e 3 cardumes de barracuda); 8 barcos, mais o navio fantasma
+#define PRED_SEND_MAX 40  // no S_STATE vão no máximo 40 bichos, para a mensagem caber em `out`
 #define SHARK_RESPAWN (15 * TICK_HZ) // a cada 15 s, um tubarão novo em cada barco que tiver menos
 #define SHARK_HP 40
 #define SHARK_BITE 8              // dano de cada mordida
 #define SHARK_BITE_EVERY 15       // ticks entre mordidas (1,5 s)
 #define SHARK_SENSE 15            // de quantas células ele sente a presa
-#define SHARK_WEAK_HP 120         // barco com menos vida que isso é presa
+// Barco com menos de 75% da vida é presa. Até o passo 12 era "menos de 120 de
+// vida", e o barco de fábrica (100) era presa desde que saía do porto: no sim,
+// os tubarões afundavam uns 5 capitães por hora perto do porto. Com 75%, as
+// mortes por tubarão caíram um terço, e as dos pescadores NPC para um quarto.
+#define SHARK_WEAK_PCT 75
 #define SHARK_SPEED_WANDER 3      // células por segundo, passeando
 #define SHARK_SPEED_CHASE 7       // e caçando: o barco de fábrica faz 5
 #define SHARK_BOUNTY_CENTS 1500   // $15 por tubarão afundado
+// Boto-cinza (v1.3): vive em grupo na Baía, no Mangue e no Arquipélago, e
+// entra em qualquer água, até no porto. Não ataca: segue o barco mais perto,
+// cerca o peixe (a pesca andando rende BOTO_CATCH_PCT) e espanta tubarão.
+// Quem atira num boto fica malvisto pelos botos (eles fogem dele); quem mata
+// um paga multa e perde reputação.
+#define BOTO_HP 30
+#define BOTO_SENSE 12             // de quantas células ele vê um barco
+#define BOTO_KEEP 3               // e chega até essa distância dele
+#define BOTO_HELP 6               // boto a até 6 células ajuda a pescar
+#define BOTO_CATCH_PCT 150        // pesca andando +50%
+#define BOTO_GUARD 6              // tubarão não caça barco com boto a até 6 células
+#define BOTO_SPEED 6              // células por segundo
+#define BOTO_FLEE (5 * TICK_HZ)   // levou tiro: foge por 5 s
+#define BOTO_GRUDGE (10 * 60 * TICK_HZ) // e os botos evitam o atirador por 10 min
+#define BOTO_FINE_CENTS 10000     // matar um boto: $100 de multa
+#define BOTO_FINE_REP 2           // e -2 de reputação
+// Água-viva: em manchas de 6 a 10 no Arquipélago, no Mar aberto, no Recife
+// e no Abismo. Não caça: boia devagar (com o vento, dentro da tempestade) e
+// some depois de uns minutos. Quem encosta leva queimadura e fica lento.
+#define JELLY_HP 5
+#define JELLY_STING 3                   // dano da queimadura
+#define JELLY_STING_EVERY TICK_HZ       // cada água-viva queima no máximo 1 vez por segundo
+#define JELLY_SLOW 2                    // encostado numa, o barco anda no máximo 2 células/s
+#define JELLY_DRIFT_EVERY (3 * TICK_HZ) // boia 1 célula a cada 3 s
+#define JELLY_LIFE (4 * 60 * TICK_HZ)   // a mancha dura 4 a 5 min
+#define JELLY_BLOOM_MIN 6
+#define JELLY_BLOOM_MAX 10
+#define JELLY_BLOOM_R 4                 // raio da mancha
+// Barracuda (passo 8): cardumes de 4 a 6 no Recife, no Arquipélago e no Mar
+// aberto. Não quer afundar ninguém: cerca o barco que tem peixe no porão e
+// rouba um peixe por vez. Depois de roubar BARRACUDA_FULL, está satisfeita e
+// vai embora. No passo 12 ficou mais forte (cardume maior, mais cardumes, vê
+// de mais longe e rouba mais): antes, no sim, roubava uns 3 peixes por hora.
+#define BARRACUDA_HP 15
+#define BARRACUDA_SENSE 18                  // de quantas células ela vê um barco com peixe
+#define BARRACUDA_SPEED 9                   // células por segundo atrás do barco (o de fábrica faz 5)
+#define BARRACUDA_SPEED_WANDER 4
+#define BARRACUDA_STEAL_EVERY (2 * TICK_HZ) // cada uma rouba no máximo 1 peixe a cada 2 s
+#define BARRACUDA_FULL 5                    // um cardume de 5 leva uns 25 peixes, se ninguém fugir
+#define BARRACUDA_BOUNTY_CENTS 500          // $5
+// Jacaré: espera parado no raso do Mangue. Barco a até GATOR_LUNGE_R células
+// leva o bote: ele corre por até 2 s, morde forte uma vez e volta devagar
+// para o lugar dele. Não sai do raso nem da água normal.
+#define GATOR_HP 60
+#define GATOR_LUNGE_R 3
+#define GATOR_LUNGE_SPEED 12           // células por segundo no bote
+#define GATOR_LUNGE_TIME (2 * TICK_HZ)
+#define GATOR_BITE 15
+#define GATOR_REST (8 * TICK_HZ)       // depois do bote, descansa 8 s
+#define GATOR_SPEED_HOME 2
+#define GATOR_BOUNTY_CENTS 2500        // $25
+// Orca: no Abismo e, menos, no Mar aberto. Caça tubarão antes de barco, e
+// só caça barco ferido (com menos de ORCA_PREY_PCT da vida). Quem atira nela
+// vira o alvo, com qualquer vida. Com menos de ORCA_FLEE_PCT da vida, foge e
+// não ataca mais.
+#define ORCA_HP 120
+#define ORCA_PREY_PCT 60               // balanceamento (passo 12): caçando qualquer barco, a orca afundava demais
+#define ORCA_SENSE 20
+#define ORCA_SPEED 8
+#define ORCA_BITE 12                   // num barco
+#define ORCA_SHARK_BITE 25             // num tubarão (40 de vida: duas mordidas)
+#define ORCA_BITE_EVERY (2 * TICK_HZ)
+#define ORCA_FLEE_PCT 40
+#define ORCA_BOUNTY_CENTS 6000         // $60
 // Eventos do mundo: de tempos em tempos acontece um, anunciado para todos.
 #define EVENT_FIRST (2 * 60 * TICK_HZ) // o primeiro vem entre 2 e 4 min
 #define EVENT_GAP (4 * 60 * TICK_HZ)   // depois, um a cada 4 a 8 min
@@ -122,25 +195,46 @@
 #define BOSS_SENSE 25                  // de quantas células ele vê um barco
 #define BOSS_HELPER_PCT 10             // quem deu 10% do dano ganha um baú
 
+// Golpes dos bosses (v1.3): ver "bosses" mais abaixo. Tempos em ticks (10 = 1 s).
+#define BOSS_APPROACH_MAX (4 * TICK_HZ) // tempo máximo chegando perto antes de avisar mesmo assim
+#define BOSS_PHASE2_REST_PCT 70         // na fase 2 (menos de metade da vida) descansa 30% menos
+#define BOSS_REWARD_DEALT 10            // recompensa do golpe: 10 por ponto de dano dado...
+#define BOSS_REWARD_TAKEN 1             // ... menos 1 por ponto levado no mesmo tempo
+#define BOSS_MAX_REPEAT 2               // nunca o mesmo golpe 3 vezes seguidas: boss previsível não tem graça
+
 #define MEGA_SPEED 5          // células por segundo, nadando
-#define MEGA_CHARGE_SPEED 12  // na investida: nenhum barco foge
-#define MEGA_CHARGE_FROM 12   // começa a investida a essa distância
-#define MEGA_CHARGE_TIME (2 * TICK_HZ)
-#define MEGA_REST (4 * TICK_HZ) // depois de morder (ou errar), descansa
+#define MEGA_CHARGE_SPEED 12  // na investida: corre até o ponto avisado
+#define MEGA_CHARGE_FROM 12   // chega a essa distância antes de avisar a investida
 #define MEGA_BITE 25
+#define MEGA_DIVE_DAMAGE 30   // mergulho: some e sai embaixo do círculo avisado
+#define MEGA_DIVE_R 2
+#define MEGA_DIVE_LOCK 8      // nos últimos 0,8 s do aviso o círculo para de seguir o barco
+#define MEGA_FRENZY_SPEED 8   // frenesi (fase 2): mais rápido, morde de pouco em pouco
+#define MEGA_FRENZY_BITE 12
+#define MEGA_FRENZY_EVERY 15
 
 #define KRAKEN_REACH 12              // alcance dos tentáculos: canhão (18) e mosquete (14) batem de fora
 #define KRAKEN_ARMS 3                // quantos barcos ele agarra de uma vez
-#define KRAKEN_EVERY (3 * TICK_HZ)   // um ataque a cada 3 s
 #define KRAKEN_DAMAGE 12
 #define KRAKEN_PULL 2                // células que o tentáculo puxa o barco para perto
+#define KRAKEN_DASH_LEN 10           // dash: dispara em linha reta até 10 células
+#define KRAKEN_DASH_DAMAGE 20        // em cada barco que estiver no caminho
+#define KRAKEN_INK_SHOTS 12          // anel de tinta: 12 jatos em volta
+#define KRAKEN_INK_DAMAGE 10
+#define KRAKEN_INK_RANGE 14
+#define KRAKEN_INK_SPEED 2
+#define KRAKEN_WHIRL_R 18            // redemoinho (fase 2): puxa quem está a até 18 células
+#define KRAKEN_WHIRL_EVERY TICK_HZ   // 1 célula por segundo
+#define KRAKEN_WHIRL_DAMAGE 3
 
 #define CTHULHU_SPEED 2                // células por segundo: lento, mas vai em qualquer água
-#define CTHULHU_RING_EVERY (5 * TICK_HZ) // a cada 5 s, um anel de 8 tiros
-#define CTHULHU_RING_DAMAGE 12
+#define CTHULHU_RING_DAMAGE 12         // anel de 8 tiros, girando 22,5 graus a cada vez
 #define CTHULHU_RING_RANGE 16
 #define CTHULHU_RING_SPEED 2
 #define CTHULHU_MADNESS_R 15           // perto dele, o leme fica invertido
+#define CTHULHU_CALL_SHARKS 2          // chamado do abismo: tubarões perto do alvo
+#define CTHULHU_GAZE_LEN 20            // olhar (fase 2): uma linha de 20 células
+#define CTHULHU_GAZE_DAMAGE 35
 
 // Mecânico: preço pela raridade mínima do item que sai. Nunca sai comum:
 // dois comuns já dão um raro.
@@ -162,6 +256,24 @@ static const uint32_t COMBINE_PRICE[RARITY_COUNT] = {0, 8000, 25000, 60000};
 #define DEMAND_DRIFT 5                     // a cada troca, anda até +-5%
 #define DEMAND_DRIFT_MAX 15                // e nunca se afasta mais que 15% do inicial
 #define DEMAND_DRIFT_EVERY (600 * TICK_HZ) // 10 min
+// Procura adaptativa (v1.3): a cada 10 min, cada balcão compara o que recebeu
+// de cada espécie com o que o mar todo vendeu dela. Recebeu bem mais que a sua
+// parte: a procura cai; bem menos: sobe ("está faltando tainha aqui"). Espécie
+// que ninguém traz em lugar nenhum sobe em todos. Sem vendas, volta devagar
+// para a procura inicial. Desligada, vale a deriva por sorteio da v1.2.
+#define DEMAND_ADAPT_MAX 30   // nunca se afasta mais que 30% do inicial
+#define DEMAND_ADAPT_MIN_FISH 20 // com menos peixe vendido ali na janela, não tira conclusão
+#define DEMAND_ADAPT_BIG 5    // passo quando a diferença é grande (2x ou metade)
+#define DEMAND_ADAPT_SMALL 2  // passo quando é pequena (25% a mais ou a menos)
+#define DEMAND_ADAPT_NOISE 1  // +-1% de sorteio, para dois balcões iguais não andarem juntos
+// Regiões econômicas: depois de ajustar, o "gosto" aprendido (a distância da
+// procura até a inicial) escorre entre balcões vizinhos, como a pressão: a menos
+// de DIFFUSE_RANGE, troca DEMAND_DIFFUSE_PCT da diferença, menos quanto mais longe.
+// Vizinhos ficam parecidos, regiões longe continuam diferentes. A inicial (o
+// bioma) não escorre: só o que foi aprendido.
+#ifndef DEMAND_DIFFUSE_PCT // o sim pode trocar: -DDEMAND_DIFFUSE_PCT=0
+#define DEMAND_DIFFUSE_PCT 10
+#endif
 // Difusão: a cada 5 s, cada par de balcões a menos de 512 células troca 1% da
 // diferença de pressão, menos quanto mais longe.
 #define DIFFUSE_EVERY (5 * TICK_HZ)
@@ -184,12 +296,15 @@ typedef struct {
     int profile; // índice em g.profiles
     int32_t x, y;
     int8_t dx, dy;       // para onde o jogador quer ir (teclado)
-    uint8_t heading;     // para onde a proa aponta (0 a 7, ver DIR_X)
-    uint8_t turn_timer;  // ticks desde a última virada de 45°
+    int32_t px, py;      // posição contínua, em 1/256 de célula (x e y são a célula: px >> 8)
+    uint16_t angle;      // para onde a proa aponta: 0 = leste, 16384 = sul (y cresce para baixo), 65536 = volta inteira
+    uint16_t speed_q;    // velocidade agora, em 1/16 de célula/s (vel é a parte inteira)
+    uint16_t fish_dist;  // distância andada desde a última chance de pescar, em 1/256 de célula
+    int8_t throttle, rudder; // acelerador e leme do C_STEER (-127 a 127)
+    uint8_t steer_mode;  // 0 = teclado (dx, dy dizem para onde ir), 1 = C_STEER (acelerador e leme direto)
     uint8_t color;
     uint8_t speed;       // velocidade máxima, células por segundo
-    uint8_t vel;         // velocidade agora: sobe até `speed` e cai devagar
-    uint8_t move_budget; // em décimos de célula
+    uint8_t vel;         // velocidade agora em células/s (speed_q / 16): sobe até `speed` e cai devagar
     uint8_t blocked;
     uint8_t reload;
     uint8_t grabbed;    // ticks que ainda fica preso pelo Tentáculo do Kraken
@@ -197,6 +312,8 @@ typedef struct {
     uint16_t capacity;
     int16_t stats[STAT_COUNT];
     int16_t market; // balcão dos preços que o jogador recebeu por último (ver market_near)
+    uint8_t ai;     // 1 = pescador NPC: sem conexão, quem aperta as "teclas" é npc_think()
+    uint32_t boto_grudge; // até esse tick os botos fogem dele (atirou num boto)
 } player_t;
 
 typedef struct {
@@ -220,6 +337,7 @@ typedef struct {
 // Bag ou coroa boiando no mar, esperando alguém passar por cima.
 typedef struct {
     uint8_t alive;
+    uint8_t npc; // bag de um pescador NPC: o `owner` dela não é de nenhum perfil
     uint16_t x, y;
     uint32_t expires;
     loot_t loot;
@@ -241,7 +359,15 @@ typedef struct {
     uint8_t move_budget; // em décimos de célula, igual ao barco
     uint8_t bite;        // ticks até poder morder de novo
     uint8_t grabbed;     // ticks que ainda fica preso pelo Tentáculo
+    uint8_t summoned;    // chamado pelo Cthulhu: a mordida conta como golpe dele
+    uint32_t expires;    // água-viva: tick em que a mancha some (0 = não some sozinho)
+    uint8_t mode;        // jacaré: PMODE_REST, _LUNGE ou _HOME; orca: PMODE_FLEE quando ferida
+    uint8_t stolen;      // barracuda: peixes que já roubou
+    int16_t prey;        // orca: vaga do tubarão que ela caça (-1 = nenhum)
+    int32_t hx, hy;      // jacaré: o lugar onde ele espera
 } predator_t;
+// O que o jacaré e a orca estão fazendo.
+enum { PMODE_REST = 0, PMODE_LUNGE = 1, PMODE_HOME = 2, PMODE_FLEE = 3 };
 
 // O evento do mundo que está acontecendo agora (só um por vez).
 typedef struct {
@@ -257,6 +383,8 @@ typedef struct {
     uint8_t kind;  // WEATHER_*
     uint32_t ends; // tick em que muda (para limpo ou para o próximo)
 } weather_t;
+
+#define BOSS_MOVES_MAX 4 // golpes na lista de cada boss (o último só na fase 2)
 
 // Cada boss: vida (base + um tanto por jogador online), tamanho, prêmio e arma única.
 typedef struct {
@@ -280,10 +408,19 @@ typedef struct {
     uint8_t heading;     // para onde nada sem alvo (0 a 7)
     uint8_t move_budget; // em décimos de célula
     uint8_t grabbed;     // preso pelo Tentáculo (sim, até o boss)
-    uint8_t attack;      // ticks de ataque: investida do Megalodon, tentáculos do Kraken, anel do Cthulhu
-    uint8_t rest;        // ticks até poder atacar de novo
+    uint8_t phase;       // 1, ou 2 abaixo de metade da vida
+    uint8_t slot;        // índice do golpe de agora em BOSS_MOVES[kind]
+    uint8_t move;        // BMOVE_* do golpe de agora (BMOVE_NONE = nenhum)
+    uint8_t stage;       // BSTAGE_*: chegando, avisando, batendo, descansando
+    uint8_t timer;       // ticks que faltam nessa etapa
+    uint8_t spin;        // o anel do Cthulhu gira meia casa a cada vez
+    uint8_t repeats;     // quantas vezes seguidas usou o golpe `slot`
+    uint16_t move_count; // golpes nessa aparição
+    int32_t tx, ty;      // onde o golpe vai bater (o cliente desenha o aviso)
+    int32_t dealt, taken; // dano dado e levado desde o começo do golpe (a nota do bandido)
     uint32_t ends;       // tick em que vai embora
     uint16_t dmg[MAX_PLAYERS]; // dano que cada slot deu nele
+    uint8_t hitmask[MAX_PLAYERS]; // quem esse golpe já acertou (cada um apanha uma vez)
 } boss_t;
 
 // Zonas seguras fixas. As das vilas e da sereia vêm das estruturas (in_safe_zone).
@@ -306,6 +443,7 @@ typedef struct {
     uint32_t pressure[FISH_COUNT]; // milésimos de peixe vendidos ali, caindo com o tempo
     uint8_t demand[FISH_COUNT];    // procura agora, em %
     uint8_t base[FISH_COUNT];      // procura inicial: a deriva fica perto dela
+    uint32_t recent[FISH_COUNT];   // peixes comprados desde a última troca de procura
 } market_t;
 
 typedef struct {
@@ -344,6 +482,53 @@ typedef struct {
     uint8_t used, stock;
 } stock_cell_t;
 
+// Pescador NPC: o cérebro (qual estratégia usar) e o plano da viagem de agora
+// (como executar a estratégia, com regras fixas). Ver "pescadores NPC".
+typedef enum { NPC_GOING = 0, NPC_FISHING, NPC_RETURNING } npc_phase_t;
+
+typedef struct {
+    brain_t brain;          // brain.current = estratégia da viagem (NPC_NEAR_HOME...)
+    uint8_t phase;          // npc_phase_t
+    uint8_t replans;        // quantas vezes recalculou o caminho nesta perna
+    uint8_t still;          // ticks sem sair do lugar
+    int32_t area_x, area_y; // centro de onde vai pescar
+    int school;             // cardume que está seguindo (-1 = nenhum)
+    int shop;               // balcão onde vai vender (0 = porto, 1 + v = vila v)
+    int32_t last_x, last_y;
+    uint32_t trip_start;    // tick em que a viagem começou
+    uint32_t fish_start;    // tick em que começou a pescar
+    uint32_t next_turn;     // pescando andando: quando muda de rumo
+    uint32_t money_start;   // dinheiro no começo da viagem
+    int32_t home_x, home_y; // cais de casa: o do porto ou o de uma vila
+    uint8_t villager;       // 1 = mora numa vila (vai embora quando ninguém está perto)
+    path_t path;
+    // Só do pirata (passo 9). Ver "piratas".
+    uint8_t pirate;         // 1 = pirata: não pesca nem vende, caça barcos
+    uint8_t arm;            // como escolheu a presa desta caçada (PIRATE_RICH...)
+    int8_t prey;            // slot do barco que está caçando (-1 = nenhum)
+    uint32_t hunt_start;    // tick em que a caçada começou
+    uint64_t loot_start;    // quanto o porão valia (no porto) no começo da caçada
+    uint16_t dmg_start;     // e quanta avaria tinha
+    int32_t bag_x, bag_y;   // onde afundou a presa: vai pegar a bag dela
+} npc_t;
+
+// Um favor do quadro (ver "quadro de favores"). kind = 0: gaveta vazia.
+#define FAVOR_MAX 16 // cabe no S_FAVORS (buffer de 1 KB)
+typedef struct {
+    uint8_t kind;       // FAVOR_DELIVERY, FAVOR_ESCORT, FAVOR_RESCUE
+    uint8_t state;      // FAVOR_OPEN ou FAVOR_TAKEN
+    uint8_t species;    // entrega: a espécie
+    uint8_t count;      // entrega: quantos peixes; escolta: quantos minutos
+    int16_t poster;     // perfil de quem pediu
+    int16_t helper;     // perfil de quem aceitou (gente); -1 = ninguém
+    int16_t helper_npc; // slot do pescador NPC que aceitou; -1 = nenhum
+    int32_t x, y;       // entrega: o balcão; escolta e socorro: onde foi pedido
+    uint32_t reward;    // em garantia, em centavos
+    uint32_t posted;    // tick em que foi pedido
+    uint32_t deadline;  // tick em que o prazo acaba
+    uint32_t progress;  // escolta: ticks juntos no mar; socorro: ticks parado do lado
+} favor_t;
+
 static struct {
     uint32_t seed, tick, rng;
     uint32_t probe_sum[PROBE_COUNT]; // checksum das regiões de teste, para o cliente conferir
@@ -369,9 +554,36 @@ static struct {
     int ghost;           // índice do navio fantasma em `predators` (-1 = não tem)
     uint16_t ghost_dmg[MAX_PLAYERS]; // dano que cada slot deu nele
     boss_t boss;
+    brain_t boss_brain[BOSS_COUNT]; // o que cada tipo de boss aprendeu (fica entre uma aparição e outra)
     uint32_t next_boss; // tick em que aparece o próximo boss
     weather_t weather;
+    profile_t npc_profiles[NPC_MAX]; // perfis dos NPCs: só na memória, nunca salvos
+    npc_t npcs[NPC_MAX];             // o cérebro e o plano de cada NPC (slot HUMAN_SLOTS + i)
+    uint32_t npc_trips, npc_deaths, npc_tows, npc_left;
+    int npc_per_village; // game_village_npcs
+    brain_t pirate_brain; // um cérebro só para todos os piratas: o que um aprende, os outros sabem
+    uint32_t next_pirate; // quando pode nascer o próximo pirata
+    uint8_t pirate_names; // quantos piratas já nasceram (para variar o nome)
+    uint32_t pirate_hunts, pirate_kills, pirates_sunk; // para a simulação
+    int fixed_demand;    // game_adaptive_market(0): volta a deriva por sorteio da v1.2
+    favor_t favors[FAVOR_MAX];
+    int favors_dirty; // mudou algo: manda o S_FAVORS no fim do tick
+    uint32_t favors_posted, favors_done, favors_by_npc, favors_expired; // para a simulação
+    uint32_t sold;   // peixes vendidos desde o game_init (para a simulação)
+    uint64_t earned; // e quanto pagaram, em centavos
 } g;
+
+static void npc_died(int slot, int killer); // na seção dos pescadores NPC
+static void npc_think(int slot);
+static int is_pirate(int slot); // na seção dos piratas
+static void pirate_sank(int pirate, int x, int y);
+static void pirate_pick_up(int slot);
+static void favor_try_deliver(int slot);  // quadro de favores (mais abaixo)
+static void favor_poster_died(int profile);
+static void favor_post(int slot, uint8_t kind, uint8_t a, uint8_t count, uint32_t reward);
+static void favor_take(int slot, uint8_t index);
+static void favor_cancel(int slot, uint8_t index);
+static void send_favors(int slot);
 
 static uint8_t out[1024];
 
@@ -431,7 +643,16 @@ static biome_t biome_at(int x, int y) {
     return world_region_biome(world_region_of(x), world_region_of(y), g.seed);
 }
 
-static profile_t *prof(const player_t *p) { return &g.profiles[p->profile]; }
+// O perfil do barco. O NPC tem o dele à parte (g.npc_profiles), para não
+// ocupar vaga de gente, não entrar no ranking e nunca ser salvo.
+static profile_t *prof(const player_t *p) { return p->ai ? &g.npc_profiles[p->profile] : &g.profiles[p->profile]; }
+
+// Pessoa jogando (não NPC). Spawns, eventos, bosses e /status contam só elas.
+static int is_human(const player_t *p) { return p->state == SLOT_PLAYING && !p->ai; }
+
+static void save(const player_t *p) {
+    if (!p->ai) storage_save(p->profile, prof(p));
+}
 static int level(const profile_t *pr, int part) {
     return pr->boat[part] < BOAT_LEVELS ? pr->boat[part] : BOAT_LEVELS - 1;
 }
@@ -558,7 +779,7 @@ static void cell_near(int cx, int cy, int *x, int *y) {
 static void random_cell(int *x, int *y) {
     int cx = PORT_X, cy = PORT_Y, online[MAX_PLAYERS], n = 0;
     for (int i = 0; i < MAX_PLAYERS; i++)
-        if (g.players[i].state == SLOT_PLAYING) online[n++] = i;
+        if (is_human(&g.players[i])) online[n++] = i;
     if (n) {
         const player_t *p = &g.players[online[rnd_below((uint32_t)n)]];
         cx = p->x, cy = p->y;
@@ -576,18 +797,36 @@ static const uint8_t BIOME_SHARKS[BIOME_COUNT] = {
     [BIOME_BAY] = 2, [BIOME_MANGROVE] = 3, [BIOME_ISLANDS] = 4,
     [BIOME_OPEN] = 6, [BIOME_REEF] = 5, [BIOME_ABYSS] = 8,
 };
+// Botos por bolha e manchas de água-viva por bolha.
+static const uint8_t BIOME_BOTOS[BIOME_COUNT] = {
+    [BIOME_BAY] = 4, [BIOME_MANGROVE] = 6, [BIOME_ISLANDS] = 3,
+};
+static const uint8_t BIOME_JELLY_BLOOMS[BIOME_COUNT] = {
+    [BIOME_ISLANDS] = 1, [BIOME_OPEN] = 2, [BIOME_REEF] = 2, [BIOME_ABYSS] = 1,
+};
+// Cardumes de barracuda, jacarés e orcas por bolha.
+static const uint8_t BIOME_BARRACUDA_SCHOOLS[BIOME_COUNT] = {
+    [BIOME_ISLANDS] = 2, [BIOME_OPEN] = 1, [BIOME_REEF] = 3,
+};
+static const uint8_t BIOME_GATORS[BIOME_COUNT] = {
+    [BIOME_MANGROVE] = 4,
+};
+static const uint8_t BIOME_ORCAS[BIOME_COUNT] = {
+    [BIOME_OPEN] = 1, [BIOME_ABYSS] = 2,
+};
 
 // (x, y) está na bolha do barco?
 static int in_bubble(const player_t *p, int x, int y) {
     return iabs(x - p->x) <= SPAWN_RANGE && iabs(y - p->y) <= SPAWN_RANGE;
 }
 
-// Longe de todos os barcos? Sem ninguém jogando, nada está longe (nada some).
+// Longe de todos os barcos de gente? Sem ninguém jogando, nada está longe
+// (nada some). Os NPCs não seguram cardume nem tubarão perto deles.
 static int far_from_boats(int x, int y) {
     int any = 0;
     for (int i = 0; i < MAX_PLAYERS; i++) {
         const player_t *p = &g.players[i];
-        if (p->state != SLOT_PLAYING) continue;
+        if (!is_human(p)) continue;
         if (!far_from(x, y, p->x, p->y, DESPAWN_RANGE)) return 0;
         any = 1;
     }
@@ -645,8 +884,11 @@ static int market_near(const player_t *p) {
     return best;
 }
 
-// Vender: a pressão sobe no balcão.
-static void market_sold(market_t *m, int sp, uint32_t count) { m->pressure[sp] += count * 1000; }
+// Vender: a pressão sobe no balcão, e ele lembra quanto recebeu.
+static void market_sold(market_t *m, int sp, uint32_t count) {
+    m->pressure[sp] += count * 1000;
+    m->recent[sp] += count;
+}
 
 // A pressão escorre do balcão mais pressionado para o menos, entre vizinhos.
 // O que sai de um entra no outro, então a soma não muda (só o decaimento tira).
@@ -679,8 +921,76 @@ static void market_drift(void) {
             int d = m->demand[sp] + (int)rnd_below(2 * DEMAND_DRIFT + 1) - DEMAND_DRIFT;
             d = clamp_int(d, m->base[sp] - DEMAND_DRIFT_MAX, m->base[sp] + DEMAND_DRIFT_MAX);
             m->demand[sp] = (uint8_t)clamp_int(d, DEMAND_MIN, DEMAND_MAX);
+            m->recent[sp] = 0; // não usa, mas não deixa acumular
         }
     }
+}
+
+// Regiões econômicas: o desvio da procura (procura - inicial) escorre entre
+// vizinhos. Arredonda o fluxo para o inteiro mais perto, senão diferença pequena
+// nunca andaria.
+static void market_diffuse_demand(void) {
+    int n = market_count();
+    for (int a = 0; a < n; a++) {
+        int ax, ay;
+        market_pos(a, &ax, &ay);
+        for (int b = a + 1; b < n; b++) {
+            int bx, by;
+            market_pos(b, &bx, &by);
+            int d = cheb(ax - bx, ay - by);
+            if (d >= DIFFUSE_RANGE) continue;
+            market_t *ma = market_get(a), *mb = market_get(b);
+            for (int sp = 0; sp < FISH_COUNT; sp++) {
+                int diff = (ma->demand[sp] - ma->base[sp]) - (mb->demand[sp] - mb->base[sp]);
+                int scale = 100 * DIFFUSE_RANGE;
+                int num = diff * DEMAND_DIFFUSE_PCT * (DIFFUSE_RANGE - d);
+                int flow = (num + (num >= 0 ? scale / 2 : -scale / 2)) / scale;
+                if (!flow) continue;
+                ma->demand[sp] = (uint8_t)clamp_int(ma->demand[sp] - flow, DEMAND_MIN, DEMAND_MAX);
+                mb->demand[sp] = (uint8_t)clamp_int(mb->demand[sp] + flow, DEMAND_MIN, DEMAND_MAX);
+            }
+        }
+    }
+}
+
+// Passo da procura adaptativa para uma espécie num balcão. `local` e
+// `local_total`: o que esse balcão recebeu (dela e de todas); `world` e
+// `world_total`: o mesmo no mar todo. Compara as fatias: local/local_total
+// contra world/world_total, sem dividir (multiplicando em cruz, em 64 bits).
+static int demand_step(uint64_t local, uint64_t local_total, uint64_t world, uint64_t world_total) {
+    if (world_total == 0) return 0;      // ninguém vendeu nada: nada a aprender
+    if (world == 0) return DEMAND_ADAPT_SMALL; // ninguém traz essa espécie: falta em todo lugar
+    if (local_total < DEMAND_ADAPT_MIN_FISH) return 0;
+    uint64_t mine = local * world_total, fair = world * local_total; // fatia daqui x fatia do mar
+    if (mine >= 2 * fair) return -DEMAND_ADAPT_BIG;
+    if (4 * mine >= 5 * fair) return -DEMAND_ADAPT_SMALL;
+    if (2 * mine <= fair) return DEMAND_ADAPT_BIG;
+    if (5 * mine <= 4 * fair) return DEMAND_ADAPT_SMALL;
+    return 0;
+}
+
+// A cada 10 min: a procura de cada balcão anda conforme o que ele recebeu
+// (demand_step). Quem não aprendeu nada nessa janela volta 1% para a inicial.
+static void market_adapt(void) {
+    uint64_t world[FISH_COUNT] = {0}, world_total = 0;
+    for (int id = 0; id < market_count(); id++)
+        for (int sp = 0; sp < FISH_COUNT; sp++) world[sp] += market_get(id)->recent[sp];
+    for (int sp = 0; sp < FISH_COUNT; sp++) world_total += world[sp];
+    for (int id = 0; id < market_count(); id++) {
+        market_t *m = market_get(id);
+        uint64_t local_total = 0;
+        for (int sp = 0; sp < FISH_COUNT; sp++) local_total += m->recent[sp];
+        for (int sp = 0; sp < FISH_COUNT; sp++) {
+            int d = m->demand[sp];
+            int step = demand_step(m->recent[sp], local_total, world[sp], world_total);
+            if (step == 0) step = d < m->base[sp] ? 1 : d > m->base[sp] ? -1 : 0;
+            d += step + (int)rnd_below(2 * DEMAND_ADAPT_NOISE + 1) - DEMAND_ADAPT_NOISE;
+            d = clamp_int(d, m->base[sp] - DEMAND_ADAPT_MAX, m->base[sp] + DEMAND_ADAPT_MAX);
+            m->demand[sp] = (uint8_t)clamp_int(d, DEMAND_MIN, DEMAND_MAX);
+            m->recent[sp] = 0;
+        }
+    }
+    market_diffuse_demand();
 }
 
 static void market_decay(void) {
@@ -701,8 +1011,9 @@ static int same_name(const char *a, const char *b) {
 
 // --- envio ------------------------------------------------------------------
 
+// NPC não tem conexão: o que iria para ele não vai para lugar nenhum.
 static void send_w(int slot, const writer_t *w) {
-    if (w->ok) g.send(slot, w->buf, w->len);
+    if (w->ok && !g.players[slot].ai) g.send(slot, w->buf, w->len);
 }
 
 static void send_all(const writer_t *w) {
@@ -727,18 +1038,27 @@ static void send_event(int slot, uint8_t kind, uint8_t species, uint16_t count, 
     send_w(slot, &w);
 }
 
+static npc_t *npc_of(int slot);
+
+// Quem é o barco `id`. Para um NPC vai junto a estratégia da viagem atual,
+// e ele é reapresentado a cada viagem nova (npc_start_trip).
 static void write_player_info(writer_t *w, int id) {
+    const player_t *p = &g.players[id];
     put_u8(w, S_PLAYER);
     put_u8(w, (uint8_t)id);
-    put_u8(w, g.players[id].color);
-    put_name(w, prof(&g.players[id])->name);
+    put_u8(w, p->color);
+    // Tipo: 0 gente, 1 pescador NPC, 2 pirata (desde a v18). No pirata, a
+    // "estratégia" é como ele escolhe a presa (PIRATE_RICH...).
+    put_u8(w, is_pirate(id) ? 2 : p->ai ? 1 : 0);
+    put_u8(w, is_pirate(id) ? npc_of(id)->arm : p->ai ? (uint8_t)npc_of(id)->brain.current : 0);
+    put_name(w, prof(p)->name);
 }
 
 // Preços do balcão mais perto do barco. Cada um recebe os seus.
 static void send_prices(int slot) {
     if (slot < 0) {
         for (int i = 0; i < MAX_PLAYERS; i++)
-            if (g.players[i].state == SLOT_PLAYING) send_prices(i);
+            if (is_human(&g.players[i])) send_prices(i);
         return;
     }
     player_t *p = &g.players[slot];
@@ -815,7 +1135,7 @@ static void send_marks_to(int slot) {
 static void send_marks(int slot) {
     if (slot >= 0) { send_marks_to(slot); return; }
     for (int i = 0; i < MAX_PLAYERS; i++)
-        if (g.players[i].state == SLOT_PLAYING) send_marks_to(i);
+        if (is_human(&g.players[i])) send_marks_to(i);
 }
 
 // Os waypoints do jogador: só ele recebe.
@@ -895,7 +1215,7 @@ static void send_inventory(int slot) {
 
 static int profile_online(int index) {
     for (int i = 0; i < MAX_PLAYERS; i++)
-        if (g.players[i].state == SLOT_PLAYING && g.players[i].profile == index) return 1;
+        if (is_human(&g.players[i]) && g.players[i].profile == index) return 1;
     return 0;
 }
 
@@ -951,6 +1271,18 @@ static int visible(int x, int y, const player_t *p) {
 
 static int is_mad(const player_t *p); // na seção dos bosses
 
+static int pred_hp_max(uint8_t kind) {
+    switch (kind) {
+    case PRED_GHOST: return GHOST_HP;
+    case PRED_BOTO: return BOTO_HP;
+    case PRED_JELLY: return JELLY_HP;
+    case PRED_BARRACUDA: return BARRACUDA_HP;
+    case PRED_GATOR: return GATOR_HP;
+    case PRED_ORCA: return ORCA_HP;
+    default: return SHARK_HP;
+    }
+}
+
 static void send_state(int slot) {
     const player_t *p = &g.players[slot];
     const profile_t *pr = prof(p);
@@ -959,6 +1291,10 @@ static void send_state(int slot) {
     put_u32(&w, g.tick);
     put_u16(&w, (uint16_t)p->x);
     put_u16(&w, (uint16_t)p->y);
+    put_u8(&w, (uint8_t)(p->px & 255)); // desde a v16: onde dentro da célula (0 a 255)
+    put_u8(&w, (uint8_t)(p->py & 255));
+    put_u16(&w, p->angle);
+    put_u16(&w, p->speed_q);
     put_u32(&w, pr->money);
     put_u16(&w, p->capacity);
     put_u8(&w, p->speed);
@@ -973,7 +1309,7 @@ static void send_state(int slot) {
     for (int i = 0; i < FISH_COUNT; i++) put_u16(&w, pr->hold[i]);
 
     uint8_t online = 0;
-    for (int i = 0; i < MAX_PLAYERS; i++) online += g.players[i].state == SLOT_PLAYING;
+    for (int i = 0; i < MAX_PLAYERS; i++) online += is_human(&g.players[i]);
     put_u8(&w, online);
 
     size_t count_at = w.len;
@@ -985,6 +1321,9 @@ static void send_state(int slot) {
         put_u8(&w, (uint8_t)i);
         put_u16(&w, (uint16_t)o->x);
         put_u16(&w, (uint16_t)o->y);
+        put_u8(&w, (uint8_t)(o->px & 255));
+        put_u8(&w, (uint8_t)(o->py & 255));
+        put_u8(&w, (uint8_t)(o->angle >> 8));
         put_u8(&w, boat_look(prof(o)));
         put_u8(&w, (uint8_t)(hp(o) * 100 / hp_max(o)));
         n++;
@@ -1023,10 +1362,10 @@ static void send_state(int slot) {
     count_at = w.len;
     put_u8(&w, 0);
     n = 0;
-    for (int i = 0; i < MAX_PREDATORS; i++) {
+    for (int i = 0; i < MAX_PREDATORS && n < PRED_SEND_MAX; i++) {
         const predator_t *pd = &g.predators[i];
         if (!pd->alive || !visible(pd->x, pd->y, p)) continue;
-        int max = pd->kind == PRED_GHOST ? GHOST_HP : SHARK_HP;
+        int max = pred_hp_max(pd->kind);
         put_u8(&w, pd->kind);
         put_u16(&w, (uint16_t)pd->x);
         put_u16(&w, (uint16_t)pd->y);
@@ -1053,7 +1392,13 @@ static void send_state(int slot) {
     put_u16(&w, (uint16_t)(b->hp > 0 ? b->hp : 0));
     put_u16(&w, (uint16_t)b->hp_max);
     put_u16(&w, (uint16_t)(b->kind && b->ends > g.tick ? (b->ends - g.tick + TICK_HZ - 1) / TICK_HZ : 0));
-    put_u8(&w, b->attack);
+    put_u8(&w, b->stage == BSTAGE_HIT); // até a v13: "está atacando" (o desenho fica vermelho)
+    // Desde a v14: o golpe, a etapa, a fase e onde ele vai bater.
+    put_u8(&w, b->move);
+    put_u8(&w, b->stage);
+    put_u8(&w, b->phase);
+    put_u16(&w, (uint16_t)(b->kind ? b->tx : 0));
+    put_u16(&w, (uint16_t)(b->kind ? b->ty : 0));
 
     // Desde a v9: o clima, igual no mapa todo.
     put_u8(&w, g.weather.kind);
@@ -1193,6 +1538,8 @@ static void sell(int slot, uint8_t species) {
     }
     if (!count) { send_event(slot, EV_NOTHING_TO_SELL, species, 0, 0); return; }
     pr->money += total;
+    g.sold += count;
+    g.earned += total;
     send_event(slot, EV_SOLD, species, (uint16_t)count, total);
     send_prices(-1);
     send_rank(-1);
@@ -1207,15 +1554,63 @@ static int dir_index(int dx, int dy) {
     return -1; // parado
 }
 
-// Leme: a proa gira 45° por vez até apontar para `want`, pelo lado mais
-// curto. Leme melhor = menos ticks entre uma virada e outra.
-static void steer(player_t *p, int want) {
-    if (p->vel == 0) p->heading = (uint8_t)want; // parado, vira na hora
-    if (want == p->heading) { p->turn_timer = 0; return; }
-    if (++p->turn_timer < RUDDER_TURN_TICKS[level(prof(p), PART_RUDDER)]) return;
-    p->turn_timer = 0;
-    int diff = (want - p->heading + 8) % 8; // passos no sentido horário
-    p->heading = (uint8_t)((p->heading + (diff <= 4 ? 1 : 7)) % 8);
+// --- movimento contínuo (v1.3 passo 7b) --------------------------------------
+//
+// O barco tem posição em 1/256 de célula (px, py), proa num ângulo de 16 bits
+// e velocidade em 1/16 de célula/s. Tudo em inteiros, com uma tabela de seno,
+// para a simulação dar sempre o mesmo resultado com a mesma semente. A célula
+// (x, y) continua valendo para o resto do jogo: pesca, tiros, cais, bichos.
+
+// sen(i × 90° / 64) × 16384, de 0° a 90°.
+static const int16_t SIN_Q14[65] = {
+    0,     402,   804,   1205,  1606,  2006,  2404,  2801,  3196,  3590,  3981,  4370,  4756,
+    5139,  5520,  5897,  6270,  6639,  7005,  7366,  7723,  8076,  8423,  8765,  9102,  9434,
+    9760,  10080, 10394, 10702, 11003, 11297, 11585, 11866, 12140, 12406, 12665, 12916, 13160,
+    13395, 13623, 13842, 14053, 14256, 14449, 14635, 14811, 14978, 15137, 15286, 15426, 15557,
+    15679, 15791, 15893, 15986, 16069, 16143, 16207, 16261, 16305, 16340, 16364, 16379, 16384,
+};
+
+// Seno de um ângulo de 16 bits, × 16384 (o meio entre dois valores da tabela
+// é uma reta: erro menor que 0,01%).
+static int sin_q14(uint16_t a) {
+    int i = a >> 8, frac = a & 255, q = i >> 6, j = i & 63;
+    int v0 = q & 1 ? SIN_Q14[64 - j] : SIN_Q14[j];
+    int v1 = q & 1 ? SIN_Q14[63 - j] : SIN_Q14[j + 1];
+    int v = v0 + (v1 - v0) * frac / 256;
+    return q >= 2 ? -v : v;
+}
+static int cos_q14(uint16_t a) { return sin_q14((uint16_t)(a + 16384)); }
+
+#define ANGLE_45 8192 // 1/8 de volta
+#define SPEED_Q 16    // speed_q por célula/s
+
+// Quanto a proa gira por tick com o leme todo: o mesmo que antes (45° a
+// cada RUDDER_TURN_TICKS), só que aos pouquinhos.
+static int turn_rate(const player_t *p) {
+    return ANGLE_45 / RUDDER_TURN_TICKS[level(prof(p), PART_RUDDER)];
+}
+
+// Teclado: a proa gira até apontar para a direção `want` (0 a 7, ver DIR_X),
+// pelo lado mais curto, no máximo turn_rate por tick. Parado, vira na hora.
+static void steer_to(player_t *p, int want) {
+    uint16_t target = (uint16_t)(want * ANGLE_45);
+    if (p->speed_q == 0) { p->angle = target; return; }
+    int diff = (int16_t)(uint16_t)(target - p->angle), rate = turn_rate(p);
+    p->angle = (uint16_t)(p->angle + (diff > rate ? rate : diff < -rate ? -rate : diff));
+}
+
+// C_STEER: o leme gira a proa proporcional (leme todo = turn_rate por tick).
+static void steer_rudder(player_t *p, int rudder) {
+    p->angle = (uint16_t)(p->angle + rudder * turn_rate(p) / 127);
+}
+
+// Acelerador: todo para a frente ganha 1 célula/s por tick (como antes); solto,
+// o barco desliza e perde 1 célula/s a cada 2 ticks; para trás é freio.
+static void accelerate(player_t *p, int throttle) {
+    int v = p->speed_q, max = p->speed * SPEED_Q;
+    if (throttle > 0) v += SPEED_Q * throttle / 127;
+    else v -= SPEED_Q / 2 + (SPEED_Q / 2) * -throttle / 127;
+    p->speed_q = (uint16_t)(v < 0 ? 0 : v > max ? max : v);
 }
 
 static void upgrade(int slot, uint8_t part) {
@@ -1228,7 +1623,7 @@ static void upgrade(int slot, uint8_t part) {
     pr->money -= price;
     pr->boat[part] = (uint8_t)next;
     update_stats(p);
-    storage_save(p->profile, pr); // dinheiro gasto: salva já
+    save(p); // dinheiro gasto: salva já
     send_event(slot, EV_UPGRADED, part, (uint16_t)next, price);
     send_boat(slot);
     send_inventory(slot); // os stats do barco mudaram
@@ -1246,7 +1641,7 @@ static void repair(int slot) {
     pr->money -= price;
     pr->damage = 0;
     update_stats(p); // sai da avaria
-    storage_save(p->profile, pr);
+    save(p);
     send_event(slot, EV_REPAIRED, FISH_NONE, (uint16_t)missing, price);
     send_rank(-1);
 }
@@ -1282,7 +1677,7 @@ static void mercenary(int slot) {
     if (!got && !crowns) { send_event(slot, EV_MERC_NOTHING, (uint8_t)left, 0, 0); return; }
     uint32_t bounty = (uint32_t)crowns * CROWN_BOUNTY_CENTS;
     pr->money += bounty;
-    storage_save(p->profile, pr);
+    save(p);
     send_event(slot, EV_MERC, (uint8_t)left, (uint16_t)got, bounty);
     send_inventory(slot);
     if (bounty) send_rank(-1);
@@ -1303,7 +1698,7 @@ static void spin(int slot) {
         uint32_t stolen = pr->money * STEAL_PCT / 100;
         if (stolen > STEAL_MAX_CENTS) stolen = STEAL_MAX_CENTS;
         pr->money -= stolen;
-        storage_save(p->profile, pr);
+        save(p);
         send_event(slot, EV_SPIN_STEAL, FISH_NONE, 0, stolen);
         if (stolen) send_rank(-1);
         return;
@@ -1312,7 +1707,7 @@ static void spin(int slot) {
         // Alvo: alguém online, se tiver. Senão, qualquer capitão já criado.
         int online[MAX_PLAYERS], n_online = 0, n_any = 0;
         for (int i = 0; i < MAX_PLAYERS; i++)
-            if (i != slot && g.players[i].state == SLOT_PLAYING) online[n_online++] = i;
+            if (i != slot && is_human(&g.players[i])) online[n_online++] = i;
         for (int i = 0; i < MAX_PROFILES; i++) n_any += g.profiles[i].used && i != p->profile;
         int target = -1;
         if (n_online) {
@@ -1327,7 +1722,7 @@ static void spin(int slot) {
         if (target >= 0) {
             pr->has_mission = 1;
             pr->mission_target = (uint8_t)target;
-            storage_save(p->profile, pr);
+            save(p);
             send_inventory(slot); // leva o nome do alvo
             send_event(slot, EV_SPIN_MISSION, FISH_NONE, 0, 0);
             return;
@@ -1355,7 +1750,7 @@ static void deliver_crown(int slot) {
     pr->loot[crown] = (loot_t){0};
     pr->has_mission = 0;
     update_stats(p); // se o item estava equipado, o barco já sente
-    storage_save(p->profile, pr);
+    save(p);
     send_event(slot, EV_ENCHANT, pr->bag[pick].base, pr->enchant[pick], (uint32_t)pick);
     send_inventory(slot);
 }
@@ -1367,7 +1762,7 @@ static void mermaid(int slot, uint8_t action) {
     if (action == MERMAID_GIVE_UP) {
         if (!pr->has_mission) return;
         pr->has_mission = 0;
-        storage_save(p->profile, pr);
+        save(p);
         send_event(slot, EV_MISSION_GIVE_UP, FISH_NONE, 0, 0);
         send_inventory(slot);
     } else if (pr->has_mission) {
@@ -1408,7 +1803,7 @@ static void combine(int slot, uint8_t a, uint8_t b) {
     pr->enchant[b] = 0;
     pr->money -= price;
     update_stats(p);
-    storage_save(p->profile, pr);
+    save(p);
     send_event(slot, EV_COMBINED, made.base, item_info(made).rarity, price);
     send_inventory(slot);
     send_rank(-1);
@@ -1425,7 +1820,7 @@ static void buy_armory(int slot, uint8_t offer) {
     item_t item = item_in_rarity(o->base, o->rarity, o->rarity, rnd());
     if (bag_add(pr, item) < 0) { send_event(slot, EV_BAG_FULL, FISH_NONE, 0, 0); return; }
     pr->money -= o->price;
-    storage_save(p->profile, pr); // dinheiro gasto: salva já
+    save(p); // dinheiro gasto: salva já
     send_event(slot, EV_BOUGHT, item.base, o->rarity, o->price);
     send_inventory(slot);
     send_rank(-1);
@@ -1458,7 +1853,7 @@ static void send_catalog(int slot) {
 // Para todo mundo que está numa vila: depois de uma compra ou de uma troca.
 static void send_catalogs(void) {
     for (int i = 0; i < MAX_PLAYERS; i++)
-        if (g.players[i].state == SLOT_PLAYING) send_catalog(i);
+        if (is_human(&g.players[i])) send_catalog(i);
 }
 
 // Mascate: quem chegar primeiro leva. O item vem com o encanto já posto.
@@ -1474,7 +1869,7 @@ static void buy_peddler(int slot, int village, uint8_t offer) {
     if (index < 0) { send_event(slot, EV_BAG_FULL, FISH_NONE, 0, 0); return; }
     pr->enchant[index] = v->offer_enchant[offer];
     pr->money -= price;
-    storage_save(p->profile, pr);
+    save(p);
     send_event(slot, EV_BOUGHT, v->offer[offer].base, RARITY_EPIC, price);
     v->offer[offer] = (item_t){0}; // esgotado até a próxima troca
     send_inventory(slot);
@@ -1499,7 +1894,7 @@ static void deliver(int slot) {
     market_sold(&v->market, sp, v->quest_count);
     pr->money += pay;
     v->quest_done[p->profile / 8] |= bit;
-    storage_save(p->profile, pr);
+    save(p);
     send_event(slot, EV_QUEST_DONE, sp, v->quest_count, pay);
     give_random_item(slot); // o baú (se a bolsa estiver cheia, avisa)
     send_catalog(slot);
@@ -1512,17 +1907,14 @@ static void buy(int slot, uint8_t shop, uint8_t offer) {
     else if (shop >= SHOP_VILLAGE) buy_peddler(slot, shop - SHOP_VILLAGE, offer);
 }
 
-static int try_move(player_t *p) {
-    int dx = DIR_X[p->heading], dy = DIR_Y[p->heading];
-    int nx = p->x + dx, ny = p->y + dy;
-    if (tile_is_sailable(tile(nx, ny))) {
-        p->x = nx;
-        p->y = ny;
-        return 1;
-    }
-    // Na diagonal, desliza pela costa.
-    if (dx && dy && tile_is_sailable(tile(nx, p->y))) return p->x = nx, 1;
-    if (dx && dy && tile_is_sailable(tile(p->x, ny))) return p->y = ny, 1;
+// Anda (dx, dy) em 1/256 de célula, no máximo meia célula (para não pular a
+// costa). Se a célula da frente é terra, desliza pela costa no eixo que dá.
+// Devolve 0 se bateu de frente.
+static int try_move(player_t *p, int dx, int dy) {
+    int nx = p->px + dx, ny = p->py + dy;
+    if (tile_is_sailable(tile(nx >> 8, ny >> 8))) return p->px = nx, p->py = ny, 1;
+    if (dx && tile_is_sailable(tile(nx >> 8, p->py >> 8))) return p->px = nx, 1;
+    if (dy && tile_is_sailable(tile(p->px >> 8, ny >> 8))) return p->py = ny, 1;
     return 0;
 }
 
@@ -1531,7 +1923,7 @@ static void crash(int slot) {
     int hit = p->vel >= CRASH_MIN_SPEED && !p->blocked && !at_shop(p);
     int dmg = p->vel * CRASH_DAMAGE;
     p->vel = 0;
-    p->move_budget = 0;
+    p->speed_q = 0;
     p->blocked = 1;
     if (!hit || hp(p) == 0) return;
     profile_t *pr = prof(p);
@@ -1607,7 +1999,7 @@ static void leech(int shooter, int dmg) {
 
 // Joga um saque no mar, numa célula de água perto de (x, y). Com o mar
 // cheio de saques, o mais velho dá lugar ao novo.
-static void drop_loot(int x, int y, const loot_t *loot) {
+static void drop_loot(int x, int y, const loot_t *loot, int npc) {
     int pick = 0;
     for (int i = 0; i < MAX_DROPS; i++) {
         if (!g.drops[i].alive) { pick = i; break; }
@@ -1619,7 +2011,8 @@ static void drop_loot(int x, int y, const loot_t *loot) {
         x = nx, y = ny;
         break;
     }
-    g.drops[pick] = (drop_t){.alive = 1, .x = (uint16_t)x, .y = (uint16_t)y, .expires = g.tick + DROP_LIFE, .loot = *loot};
+    g.drops[pick] = (drop_t){.alive = 1, .npc = (uint8_t)npc, .x = (uint16_t)x, .y = (uint16_t)y,
+                             .expires = g.tick + DROP_LIFE, .loot = *loot};
 }
 
 // Morte por tiro ou mordida: o porão vira uma bag, cai a coroa, cai o saque que o barco
@@ -1629,31 +2022,36 @@ static void drop_loot(int x, int y, const loot_t *loot) {
 static void die(int slot, int killer) {
     player_t *p = &g.players[slot];
     profile_t *pr = prof(p);
+    int at_x = p->x, at_y = p->y; // onde afundou (o barco vai para o porto logo abaixo)
     loot_t bag = {.kind = LOOT_BAG, .owner = (uint8_t)p->profile};
     int fish = 0;
     for (int i = 0; i < FISH_COUNT; i++) fish += bag.fish[i] = pr->hold[i];
     memset(pr->hold, 0, sizeof pr->hold);
-    if (fish) drop_loot(p->x, p->y, &bag);
-    drop_loot(p->x, p->y, &(loot_t){.kind = LOOT_CROWN, .owner = (uint8_t)p->profile});
+    if (fish) drop_loot(p->x, p->y, &bag, p->ai);
+    // Coroa só de gente: ela vale para a missão da sereia, que caça pessoas.
+    if (!p->ai) drop_loot(p->x, p->y, &(loot_t){.kind = LOOT_CROWN, .owner = (uint8_t)p->profile}, 0);
     for (int i = 0; i < LOOT_SLOTS; i++) {
-        if (pr->loot[i].kind != LOOT_NONE) drop_loot(p->x, p->y, &pr->loot[i]);
+        if (pr->loot[i].kind != LOOT_NONE) drop_loot(p->x, p->y, &pr->loot[i], 0);
         pr->loot[i] = (loot_t){0};
     }
 
     pr->deaths++;
     pr->damage = 0;
     p->vel = 0;
-    p->move_budget = 0;
+    p->speed_q = 0;
     p->grabbed = 0;
     find_spawn(p);
     update_stats(p);
-    storage_save(p->profile, pr);
+    save(p);
     send_event(slot, EV_DIED, (uint8_t)killer, (uint16_t)fish, 0);
     send_inventory(slot);
+    if (p->ai) npc_died(slot, killer);
+    else favor_poster_died(p->profile);
 
     if (killer >= 0 && killer < MAX_PLAYERS && g.players[killer].state == SLOT_PLAYING) {
         prof(&g.players[killer])->kills++;
         send_event(killer, EV_KILL, (uint8_t)slot, 0, 0);
+        if (is_pirate(killer)) pirate_sank(killer, at_x, at_y); // o pirata vai pegar a bag
     }
     send_marks(-1);
 }
@@ -1666,6 +2064,7 @@ static void hit(int target, shot_t *sh) {
     pr->damage = (uint16_t)(pr->damage + dmg > hp_max(t) ? hp_max(t) : pr->damage + dmg);
     if (sh->fx == FX_LEECH) leech(shooter, dmg);
     if (sh->fx == FX_GRAB) t->grabbed = GRAB_TICKS, t->vel = 0;
+    if (sh->owner >= KILLER_BOSS && g.boss.kind) g.boss.dealt += dmg; // tiro de boss: conta para o golpe
     send_event(target, EV_HURT, sh->owner, (uint16_t)dmg, (uint32_t)hp(t));
     if (shooter >= 0) send_event(shooter, EV_HIT, (uint8_t)target, (uint16_t)dmg, (uint32_t)hp(t));
     // Vida 0 por tiro é morte (na costa continua sendo só avaria).
@@ -1680,7 +2079,8 @@ static void pick_up(int slot) {
     for (int i = 0; i < MAX_DROPS; i++) {
         drop_t *d = &g.drops[i];
         if (!d->alive || d->x < p->x - 1 || d->x > p->x + 1 || d->y < p->y - 1 || d->y > p->y + 1) continue;
-        if (d->loot.owner == p->profile) {
+        int mine = !d->npc && d->loot.owner == p->profile;
+        if (mine) {
             int fish = 0;
             for (int f = 0; f < FISH_COUNT; f++) fish += d->loot.fish[f];
             if (fish > p->capacity - hold_count(p)) {
@@ -1697,9 +2097,12 @@ static void pick_up(int slot) {
                 continue;
             }
             pr->loot[free_slot] = d->loot;
+            // Bag de NPC: passa a ser "de quem pegou", para não confundir
+            // com o perfil de gente que tem o mesmo número.
+            if (d->npc) pr->loot[free_slot].owner = (uint8_t)p->profile;
         }
         d->alive = 0;
-        send_event(slot, EV_LOOT, d->loot.kind, d->loot.owner == p->profile, 0); // count 1 = era seu
+        send_event(slot, EV_LOOT, d->loot.kind, mine, 0); // count 1 = era seu
         send_inventory(slot);
         send_marks(-1);
     }
@@ -1713,24 +2116,55 @@ static void update_drops(void) {
     if (changed) send_marks(-1);
 }
 
+static void boto_shot(int shooter); // na seção dos predadores
+
+// Quanto o porto paga por bicho afundado (0 = não paga).
+static uint32_t pred_bounty(uint8_t kind) {
+    switch (kind) {
+    case PRED_SHARK: return SHARK_BOUNTY_CENTS;
+    case PRED_BARRACUDA: return BARRACUDA_BOUNTY_CENTS;
+    case PRED_GATOR: return GATOR_BOUNTY_CENTS;
+    case PRED_ORCA: return ORCA_BOUNTY_CENTS;
+    default: return 0;
+    }
+}
+static int in_event(uint8_t kind, int x, int y); // na seção dos eventos do mundo
+
 // Tiro num bicho. Quem afunda um tubarão leva a recompensa; o prêmio do
 // navio fantasma é dividido em update_world, por isso aqui só se anota o dano.
+// Tiro em boto deixa os botos bravos com o atirador; matar um dá multa.
 static void hit_predator(predator_t *pd, const shot_t *sh) {
     int shooter = g.players[sh->owner].state == SLOT_PLAYING ? sh->owner : -1;
     pd->hp = (int16_t)(pd->hp - sh->damage);
     if (sh->fx == FX_LEECH) leech(shooter, sh->damage);
     if (sh->fx == FX_GRAB) pd->grabbed = GRAB_TICKS;
     if (pd->kind == PRED_GHOST && shooter >= 0) g.ghost_dmg[shooter] += sh->damage;
+    if (pd->kind == PRED_BOTO && shooter >= 0) boto_shot(shooter);
+    // A orca vai atrás de quem atirou nela (se ainda não estiver fugindo).
+    if (pd->kind == PRED_ORCA && shooter >= 0 && pd->mode != PMODE_FLEE) pd->target = (int8_t)shooter, pd->prey = -1;
     if (pd->hp > 0) {
         if (shooter >= 0) send_event(shooter, EV_PREDATOR_HIT, pd->kind, sh->damage, (uint32_t)pd->hp);
         return;
     }
     pd->alive = 0;
-    if (shooter < 0 || pd->kind != PRED_SHARK) return;
+    if (shooter < 0) return;
     profile_t *pr = prof(&g.players[shooter]);
-    pr->money += SHARK_BOUNTY_CENTS;
-    send_event(shooter, EV_PREDATOR_KILL, pd->kind, 0, SHARK_BOUNTY_CENTS);
-    send_rank(-1);
+    uint32_t bounty = pred_bounty(pd->kind);
+    if (bounty) {
+        pr->money += bounty;
+        send_event(shooter, EV_PREDATOR_KILL, pd->kind, 0, bounty);
+        send_rank(-1);
+    } else if (pd->kind == PRED_BOTO) {
+        // A multa sai do que ele tem (não fica devendo). No EV_PREDATOR_KILL
+        // do boto, `valor` é a multa e `quantidade` a reputação perdida.
+        uint32_t fine = pr->money < BOTO_FINE_CENTS ? pr->money : BOTO_FINE_CENTS;
+        pr->money -= fine;
+        pr->reputation = (int16_t)(pr->reputation - BOTO_FINE_REP);
+        send_event(shooter, EV_PREDATOR_KILL, pd->kind, BOTO_FINE_REP, fine);
+        send_rank(-1);
+    } else if (pd->kind == PRED_JELLY) {
+        send_event(shooter, EV_PREDATOR_KILL, pd->kind, 0, 0);
+    }
 }
 
 static int hit_boss(const shot_t *sh, int cx, int cy);
@@ -1767,17 +2201,42 @@ static void update_shots(void) {
 
 // --- predadores ---------------------------------------------------------------
 
-// O tubarão não entra no raso; o navio fantasma vai em qualquer água.
-// Nenhum dos dois entra em zona segura.
+// O tubarão, a água-viva e a orca não entram no raso; o navio fantasma e a
+// barracuda vão em qualquer água; o jacaré não sai do raso e da água normal.
+// Nenhum deles entra em zona segura. O boto vai em qualquer água, até no
+// porto: ele não faz mal a ninguém.
 static int pred_water(const predator_t *pd, int x, int y) {
     tile_t t = tile(x, y);
-    int ok = pd->kind == PRED_SHARK ? t == TILE_DEEP || t == TILE_WATER : tile_is_water(t);
+    if (pd->kind == PRED_BOTO) return tile_is_water(t);
+    int ok;
+    switch (pd->kind) {
+    case PRED_GHOST:
+    case PRED_BARRACUDA: ok = tile_is_water(t); break;
+    case PRED_GATOR: ok = t == TILE_SHALLOW || t == TILE_WATER; break;
+    default: ok = t == TILE_DEEP || t == TILE_WATER;
+    }
     return ok && !in_safe_zone(x, y);
 }
 
-// Presa: barco no jogo, com pouca vida e fora da zona segura.
+// Tem um bicho desse tipo a até `r` células do barco?
+static int pred_near(const player_t *p, uint8_t kind, int r) {
+    for (int i = 0; i < MAX_PREDATORS; i++) {
+        const predator_t *pd = &g.predators[i];
+        if (pd->alive && pd->kind == kind && iabs(pd->x - p->x) <= r && iabs(pd->y - p->y) <= r) return 1;
+    }
+    return 0;
+}
+
+// O boto ajuda quem não atirou em boto.
+static int boto_helps(const player_t *p) {
+    return p->boto_grudge <= g.tick && pred_near(p, PRED_BOTO, BOTO_HELP);
+}
+
+// Presa: barco no jogo, com menos de SHARK_WEAK_PCT da vida, fora da zona
+// segura e sem boto por perto.
 static int is_prey(const player_t *p) {
-    return p->state == SLOT_PLAYING && hp(p) < SHARK_WEAK_HP && !in_safe_zone(p->x, p->y);
+    return p->state == SLOT_PLAYING && hp(p) * 100 < hp_max(p) * SHARK_WEAK_PCT && !in_safe_zone(p->x, p->y) &&
+           !pred_near(p, PRED_BOTO, BOTO_GUARD);
 }
 
 // Um passo de uma célula; na diagonal, desliza pela beira como o barco.
@@ -1789,30 +2248,354 @@ static int pred_step(predator_t *pd, int dx, int dy) {
     return 0;
 }
 
-// Um tubarão novo na bolha do barco p.
-static void spawn_shark(const player_t *p) {
+// Um bicho novo em (x, y), numa vaga livre. Devolve a vaga, ou -1.
+static int spawn_pred(uint8_t kind, int x, int y) {
     for (int i = 0; i < MAX_PREDATORS; i++) {
         predator_t *pd = &g.predators[i];
         if (pd->alive) continue;
-        for (int tries = 0; tries < 200; tries++) {
-            int x, y;
-            cell_near(p->x, p->y, &x, &y);
-            if (tile(x, y) != TILE_DEEP || !far_from(x, y, PORT_X, PORT_Y, 50) || in_safe_zone(x, y)) continue;
-            *pd = (predator_t){.alive = 1, .kind = PRED_SHARK, .x = x, .y = y, .hp = SHARK_HP,
-                               .target = -1, .heading = (uint8_t)rnd_below(8)};
-            return;
+        *pd = (predator_t){.alive = 1, .kind = kind, .x = x, .y = y, .hp = (int16_t)pred_hp_max(kind),
+                           .target = -1, .heading = (uint8_t)rnd_below(8), .prey = -1, .hx = x, .hy = y};
+        return i;
+    }
+    return -1;
+}
+
+static int has_free_pred(void) {
+    for (int i = 0; i < MAX_PREDATORS; i++)
+        if (!g.predators[i].alive) return 1;
+    return 0;
+}
+
+// Um tubarão novo na bolha do barco p. Devolve a vaga, ou -1.
+static int spawn_shark(const player_t *p) {
+    if (!has_free_pred()) return -1;
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (tile(x, y) != TILE_DEEP || !far_from(x, y, PORT_X, PORT_Y, 50) || in_safe_zone(x, y)) continue;
+        return spawn_pred(PRED_SHARK, x, y);
+    }
+    return -1;
+}
+
+// Um grupo de 2 ou 3 botos na bolha do barco p, em água normal ou rasa.
+static void spawn_botos(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        tile_t t = tile(x, y);
+        if (t != TILE_WATER && t != TILE_SHALLOW) continue;
+        int n = 2 + (int)rnd_below(2);
+        for (int k = 0; k < n; k++) spawn_pred(PRED_BOTO, x, y); // nascem juntos e se espalham nadando
+        return;
+    }
+}
+
+// Uma mancha de água-viva na bolha do barco p, em água funda, longe do porto.
+// Todas boiam para o mesmo lado (`heading` igual).
+static void spawn_jelly_bloom(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (tile(x, y) != TILE_DEEP || !far_from(x, y, PORT_X, PORT_Y, 80) || in_safe_zone(x, y)) continue;
+        if (!far_from(x, y, p->x, p->y, VIEW_RADIUS + JELLY_BLOOM_R + 1)) continue; // nada nasce na tela
+        int n = JELLY_BLOOM_MIN + (int)rnd_below(JELLY_BLOOM_MAX - JELLY_BLOOM_MIN + 1);
+        uint8_t heading = (uint8_t)rnd_below(8);
+        uint32_t expires = g.tick + JELLY_LIFE + rnd_below(60 * TICK_HZ);
+        for (int k = 0; k < n * 3 && n > 0; k++) { // tenta 3x por água-viva achar água em volta
+            int jx = x + (int)rnd_below(2 * JELLY_BLOOM_R + 1) - JELLY_BLOOM_R;
+            int jy = y + (int)rnd_below(2 * JELLY_BLOOM_R + 1) - JELLY_BLOOM_R;
+            tile_t t = tile(jx, jy);
+            if ((t != TILE_DEEP && t != TILE_WATER) || in_safe_zone(jx, jy)) continue;
+            int s = spawn_pred(PRED_JELLY, jx, jy);
+            if (s < 0) return;
+            g.predators[s].heading = heading, g.predators[s].expires = expires;
+            n--;
         }
         return;
     }
 }
 
-static void bite(int slot, const predator_t *pd) {
+// Um cardume de 4 a 6 barracudas na bolha do barco p (cell_near já sorteia fora da tela).
+static void spawn_barracudas(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (!tile_is_water(tile(x, y)) || in_safe_zone(x, y) || !far_from(x, y, PORT_X, PORT_Y, 50)) continue;
+        int n = 4 + (int)rnd_below(3);
+        for (int k = 0; k < n; k++) spawn_pred(PRED_BARRACUDA, x, y); // nascem juntas e se espalham
+        return;
+    }
+}
+
+// Um jacaré na bolha do barco p, no raso. O lugar onde nasce
+// é o lugar onde ele espera (hx, hy).
+static void spawn_gator(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (tile(x, y) != TILE_SHALLOW || in_safe_zone(x, y) || !far_from(x, y, PORT_X, PORT_Y, 50)) continue;
+        spawn_pred(PRED_GATOR, x, y);
+        return;
+    }
+}
+
+// Uma orca na bolha do barco p, em água funda.
+static void spawn_orca(const player_t *p) {
+    for (int tries = 0; tries < 200; tries++) {
+        int x, y;
+        cell_near(p->x, p->y, &x, &y);
+        if (tile(x, y) != TILE_DEEP || in_safe_zone(x, y) || !far_from(x, y, PORT_X, PORT_Y, 80)) continue;
+        spawn_pred(PRED_ORCA, x, y);
+        return;
+    }
+}
+
+// Mordida de tubarão, de jacaré ou de orca, ou queimadura de água-viva.
+static void bite(int slot, const predator_t *pd, int damage) {
     player_t *p = &g.players[slot];
     profile_t *pr = prof(p);
-    pr->damage = (uint16_t)(pr->damage + SHARK_BITE > hp_max(p) ? hp_max(p) : pr->damage + SHARK_BITE);
+    pr->damage = (uint16_t)(pr->damage + damage > hp_max(p) ? hp_max(p) : pr->damage + damage);
     update_stats(p);
-    send_event(slot, EV_BITTEN, pd->kind, SHARK_BITE, (uint32_t)hp(p));
+    if (pd->summoned && g.boss.kind) g.boss.dealt += (uint32_t)damage;
+    send_event(slot, EV_BITTEN, pd->kind, (uint16_t)damage, (uint32_t)hp(p));
     if (hp(p) == 0) die(slot, KILLER_PREDATOR + pd->kind);
+}
+
+// Alguém atirou num boto: os botos ficam bravos com ele, e os que estavam
+// seguindo o barco dele fogem (`bite` serve de tempo de fuga no boto).
+static void boto_shot(int shooter) {
+    g.players[shooter].boto_grudge = g.tick + BOTO_GRUDGE;
+    for (int i = 0; i < MAX_PREDATORS; i++) {
+        predator_t *pd = &g.predators[i];
+        if (pd->alive && pd->kind == PRED_BOTO && !far_from(pd->x, pd->y, g.players[shooter].x, g.players[shooter].y, BOTO_SENSE * 2))
+            pd->target = (int8_t)shooter, pd->bite = BOTO_FLEE;
+    }
+}
+
+// Boto: segue de perto o barco mais perto (que não atirou em boto), ou foge
+// de quem atirou. Sem barco por perto, passeia.
+static void update_boto(predator_t *pd) {
+    int fleeing = pd->bite > 0;
+    if (pd->target >= 0 && !fleeing) {
+        const player_t *t = &g.players[pd->target];
+        if (t->state != SLOT_PLAYING || t->boto_grudge > g.tick || far_from(t->x, t->y, pd->x, pd->y, BOTO_SENSE * 2))
+            pd->target = -1;
+    }
+    if (pd->target >= 0 && fleeing && g.players[pd->target].state != SLOT_PLAYING) pd->target = -1;
+    if (pd->target < 0 && g.tick % TICK_HZ == 0) {
+        int64_t best = BOTO_SENSE * BOTO_SENSE + 1;
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *p = &g.players[t];
+            int dx = p->x - pd->x, dy = p->y - pd->y;
+            if (p->state == SLOT_PLAYING && p->boto_grudge <= g.tick && dist2(dx, dy) < best)
+                best = dist2(dx, dy), pd->target = (int8_t)t;
+        }
+    }
+    const player_t *boat = pd->target >= 0 ? &g.players[pd->target] : 0;
+    pd->move_budget += fleeing ? BOTO_SPEED + 2 : BOTO_SPEED;
+    while (pd->move_budget >= 10) {
+        pd->move_budget -= 10;
+        int dx = boat ? (boat->x > pd->x) - (boat->x < pd->x) : 0, dy = boat ? (boat->y > pd->y) - (boat->y < pd->y) : 0;
+        if (boat && fleeing) {
+            if (!pred_step(pd, -dx, -dy)) pred_step(pd, DIR_X[pd->heading], DIR_Y[pd->heading]);
+        } else if (boat && far_from(boat->x, boat->y, pd->x, pd->y, BOTO_KEEP + 1)) {
+            pred_step(pd, dx, dy);
+        } else if (rnd_below(3) == 0 && !pred_step(pd, DIR_X[pd->heading], DIR_Y[pd->heading])) {
+            pd->heading = (uint8_t)rnd_below(8); // brincando em volta do barco, ou passeando
+        } else if (rnd_below(8) == 0) {
+            pd->heading = (uint8_t)rnd_below(8);
+        }
+    }
+}
+
+// Água-viva: boia, queima quem encosta e some no fim da mancha.
+static void update_jelly(predator_t *pd, int i) {
+    if (pd->expires && g.tick >= pd->expires) { pd->alive = 0; return; }
+    // Boia junto com a mancha. Na tempestade, vai com o vento.
+    if ((g.tick + (uint32_t)i) % JELLY_DRIFT_EVERY == 0) {
+        int dx = DIR_X[pd->heading], dy = DIR_Y[pd->heading];
+        if (in_event(WORLD_STORM, pd->x, pd->y)) dx = g.event.dx, dy = g.event.dy;
+        pred_step(pd, dx, dy);
+    }
+    if (pd->bite) return;
+    for (int t = 0; t < MAX_PLAYERS; t++) {
+        const player_t *p = &g.players[t];
+        if (p->state != SLOT_PLAYING || hp(p) == 0 || in_safe_zone(p->x, p->y)) continue;
+        if (iabs(p->x - pd->x) > 1 || iabs(p->y - pd->y) > 1) continue;
+        pd->bite = JELLY_STING_EVERY;
+        bite(t, pd, JELLY_STING);
+        return;
+    }
+}
+
+// Um passo de uma célula na direção de (x, y).
+static int pred_step_to(predator_t *pd, int x, int y) {
+    return pred_step(pd, (x > pd->x) - (x < pd->x), (y > pd->y) - (y < pd->y));
+}
+
+// Colado no barco (a até 1 célula)?
+static int touching(const predator_t *pd, const player_t *p) {
+    return iabs(p->x - pd->x) <= 1 && iabs(p->y - pd->y) <= 1;
+}
+
+// Passeia: segue o rumo e às vezes (ou quando bate na beira) muda.
+static void pred_wander(predator_t *pd) {
+    if (!pred_step(pd, DIR_X[pd->heading], DIR_Y[pd->heading]) || rnd_below(10) == 0)
+        pd->heading = (uint8_t)rnd_below(8);
+}
+
+// Barco que pode levar ataque: jogando, com vida e fora da zona segura.
+static int attackable(const player_t *p) {
+    return p->state == SLOT_PLAYING && hp(p) > 0 && !in_safe_zone(p->x, p->y);
+}
+
+// Tira um peixe do porão do barco: uma espécie sorteada entre as que ele
+// tem. Devolve a espécie, ou -1 se o porão está vazio.
+static int steal_fish(player_t *p) {
+    profile_t *pr = prof(p);
+    int have = hold_count(p);
+    if (have == 0) return -1;
+    int k = (int)rnd_below((uint32_t)have); // sorteio pelo número de peixes: a espécie que tem mais sai mais
+    for (int sp = 0; sp < FISH_COUNT; sp++) {
+        if (k < pr->hold[sp]) { pr->hold[sp]--; return sp; }
+        k -= pr->hold[sp];
+    }
+    return -1;
+}
+
+// Barracuda: vai atrás do barco mais perto que tem peixe no porão, rouba um
+// peixe a cada BARRACUDA_STEAL_EVERY e, satisfeita, só passeia até sumir.
+static void update_barracuda(predator_t *pd) {
+    int full = pd->stolen >= BARRACUDA_FULL;
+    if (pd->target >= 0) {
+        const player_t *t = &g.players[pd->target];
+        if (full || !attackable(t) || hold_count(t) == 0 || far_from(t->x, t->y, pd->x, pd->y, BARRACUDA_SENSE * 2))
+            pd->target = -1;
+    }
+    if (pd->target < 0 && !full && g.tick % TICK_HZ == 0) {
+        int64_t best = BARRACUDA_SENSE * BARRACUDA_SENSE + 1;
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *p = &g.players[t];
+            int dx = p->x - pd->x, dy = p->y - pd->y;
+            if (attackable(p) && hold_count(p) > 0 && dist2(dx, dy) < best) best = dist2(dx, dy), pd->target = (int8_t)t;
+        }
+    }
+    player_t *boat = pd->target >= 0 ? &g.players[pd->target] : 0;
+    pd->move_budget += boat ? BARRACUDA_SPEED : BARRACUDA_SPEED_WANDER;
+    while (pd->move_budget >= 10) {
+        pd->move_budget -= 10;
+        if (!boat) pred_wander(pd);
+        else if (touching(pd, boat)) {
+            // Colada no barco: rodeia ele, para o cardume não virar uma pilha só.
+            if (rnd_below(2) == 0) pred_step(pd, (int)rnd_below(3) - 1, (int)rnd_below(3) - 1);
+        } else pred_step_to(pd, boat->x, boat->y);
+    }
+    if (boat && !pd->bite && touching(pd, boat)) {
+        int sp = steal_fish(boat);
+        if (sp < 0) return;
+        pd->bite = BARRACUDA_STEAL_EVERY;
+        pd->stolen++;
+        send_event(pd->target, EV_FISH_STOLEN, (uint8_t)sp, 1, PRED_BARRACUDA);
+    }
+}
+
+// Jacaré: parado no lugar dele, dá o bote no barco que chegar perto, morde
+// uma vez e volta devagar para o lugar.
+static void update_gator(predator_t *pd) {
+    if (pd->mode == PMODE_REST) {
+        if (pd->bite || g.tick % 2) return; // descansando, ou olha só a cada 2 ticks
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *p = &g.players[t];
+            if (!attackable(p) || cheb(p->x - pd->x, p->y - pd->y) > GATOR_LUNGE_R) continue;
+            pd->mode = PMODE_LUNGE, pd->target = (int8_t)t, pd->expires = g.tick + GATOR_LUNGE_TIME;
+            pd->move_budget = 10; // o bote começa já neste tick
+            break;
+        }
+        if (pd->mode == PMODE_REST) return;
+    }
+    if (pd->mode == PMODE_LUNGE) {
+        player_t *boat = &g.players[pd->target];
+        if (!attackable(boat) || g.tick >= pd->expires) {
+            pd->mode = PMODE_HOME, pd->target = -1, pd->bite = GATOR_REST; // errou o bote
+            return;
+        }
+        pd->move_budget += GATOR_LUNGE_SPEED;
+        while (pd->move_budget >= 10 && !touching(pd, boat)) {
+            pd->move_budget -= 10;
+            if (!pred_step_to(pd, boat->x, boat->y)) break; // o barco foi para o fundo: o jacaré não vai
+        }
+        if (touching(pd, boat)) {
+            bite(pd->target, pd, GATOR_BITE);
+            pd->mode = PMODE_HOME, pd->target = -1, pd->bite = GATOR_REST, pd->move_budget = 0;
+        }
+        return;
+    }
+    // Voltando para casa. Se não consegue (preso na beira), espera ali mesmo.
+    pd->move_budget += GATOR_SPEED_HOME;
+    while (pd->move_budget >= 10) {
+        pd->move_budget -= 10;
+        if ((pd->x == pd->hx && pd->y == pd->hy) || !pred_step_to(pd, pd->hx, pd->hy)) {
+            pd->hx = pd->x, pd->hy = pd->y, pd->mode = PMODE_REST, pd->move_budget = 0;
+            break;
+        }
+    }
+}
+
+// Orca: caça o tubarão mais perto; sem tubarão, o barco mais perto. Ferida,
+// foge do barco mais perto e não ataca mais.
+static void update_orca(predator_t *pd) {
+    if (pd->mode != PMODE_FLEE && pd->hp * 100 < ORCA_HP * ORCA_FLEE_PCT) pd->mode = PMODE_FLEE, pd->prey = -1;
+    // O alvo de agora ainda vale?
+    if (pd->prey >= 0) {
+        const predator_t *s = &g.predators[pd->prey];
+        if (!s->alive || s->kind != PRED_SHARK || far_from(s->x, s->y, pd->x, pd->y, ORCA_SENSE * 2)) pd->prey = -1;
+    }
+    if (pd->target >= 0) {
+        const player_t *t = &g.players[pd->target];
+        if (!attackable(t) || far_from(t->x, t->y, pd->x, pd->y, ORCA_SENSE * 2)) pd->target = -1;
+    }
+    // Procura uma vez por segundo: primeiro tubarão, depois barco. Fugindo,
+    // o "alvo" é o barco mais perto, para fugir dele.
+    if (pd->prey < 0 && pd->target < 0 && g.tick % TICK_HZ == 0) {
+        int64_t best = ORCA_SENSE * ORCA_SENSE + 1;
+        if (pd->mode != PMODE_FLEE) {
+            for (int i = 0; i < MAX_PREDATORS; i++) {
+                const predator_t *s = &g.predators[i];
+                int dx = s->x - pd->x, dy = s->y - pd->y;
+                if (s->alive && s->kind == PRED_SHARK && dist2(dx, dy) < best) best = dist2(dx, dy), pd->prey = (int16_t)i;
+            }
+        }
+        if (pd->prey < 0) {
+            best = ORCA_SENSE * ORCA_SENSE + 1;
+            for (int t = 0; t < MAX_PLAYERS; t++) {
+                const player_t *p = &g.players[t];
+                int dx = p->x - pd->x, dy = p->y - pd->y;
+                if (attackable(p) && hp(p) * 100 < hp_max(p) * ORCA_PREY_PCT && dist2(dx, dy) < best)
+                    best = dist2(dx, dy), pd->target = (int8_t)t;
+            }
+        }
+    }
+    predator_t *shark = pd->prey >= 0 ? &g.predators[pd->prey] : 0;
+    player_t *boat = !shark && pd->target >= 0 ? &g.players[pd->target] : 0;
+    int tx = shark ? shark->x : boat ? boat->x : 0, ty = shark ? shark->y : boat ? boat->y : 0;
+    int chasing = shark || boat;
+    pd->move_budget += chasing ? ORCA_SPEED : SHARK_SPEED_WANDER;
+    while (pd->move_budget >= 10) {
+        pd->move_budget -= 10;
+        if (!chasing) pred_wander(pd);
+        else if (pd->mode == PMODE_FLEE) {
+            if (!pred_step(pd, (pd->x > tx) - (pd->x < tx), (pd->y > ty) - (pd->y < ty))) pred_wander(pd);
+        } else if (iabs(tx - pd->x) > 1 || iabs(ty - pd->y) > 1) pred_step_to(pd, tx, ty);
+    }
+    if (pd->mode == PMODE_FLEE || pd->bite || !chasing || iabs(tx - pd->x) > 1 || iabs(ty - pd->y) > 1) return;
+    pd->bite = ORCA_BITE_EVERY;
+    if (shark) {
+        shark->hp = (int16_t)(shark->hp - ORCA_SHARK_BITE);
+        if (shark->hp <= 0) shark->alive = 0, pd->prey = -1;
+    } else {
+        bite(pd->target, pd, ORCA_BITE);
+    }
 }
 
 // Navio fantasma: chega perto do barco mais próximo (forte ou fraco) e atira.
@@ -1858,6 +2641,11 @@ static void update_predators(void) {
         if (pd->kind == PRED_GHOST) { update_ghost(pd); continue; }
         // Ficou longe de todo mundo: some, e a vaga nasce de novo perto de alguém.
         if (g.tick % TICK_HZ == 0 && far_from_boats(pd->x, pd->y)) { pd->alive = 0; continue; }
+        if (pd->kind == PRED_BOTO) { update_boto(pd); continue; }
+        if (pd->kind == PRED_JELLY) { update_jelly(pd, i); continue; }
+        if (pd->kind == PRED_BARRACUDA) { update_barracuda(pd); continue; }
+        if (pd->kind == PRED_GATOR) { update_gator(pd); continue; }
+        if (pd->kind == PRED_ORCA) { update_orca(pd); continue; }
         // A presa escapa se consertou o barco, entrou na zona segura ou fugiu longe.
         if (pd->target >= 0) {
             const player_t *t = &g.players[pd->target];
@@ -1886,22 +2674,30 @@ static void update_predators(void) {
         }
         if (prey && !pd->bite && iabs(prey->x - pd->x) <= 1 && iabs(prey->y - pd->y) <= 1) {
             pd->bite = SHARK_BITE_EVERY;
-            bite(pd->target, pd);
+            bite(pd->target, pd, SHARK_BITE);
         }
     }
-    // A cada SHARK_RESPAWN, cada barco com menos tubarões na bolha do que o
-    // bioma dele pede (BIOME_SHARKS) ganha mais um.
+    // A cada SHARK_RESPAWN, cada barco com menos bichos na bolha do que o
+    // bioma dele pede ganha mais: um tubarão (BIOME_SHARKS), um grupo de
+    // botos (BIOME_BOTOS), uma mancha de água-viva (BIOME_JELLY_BLOOMS), um
+    // cardume de barracuda, um jacaré e uma orca.
     if (g.tick >= g.next_shark) {
         g.next_shark = g.tick + SHARK_RESPAWN;
         for (int t = 0; t < MAX_PLAYERS; t++) {
             const player_t *p = &g.players[t];
-            if (p->state != SLOT_PLAYING) continue;
-            int n = 0;
+            if (!is_human(p)) continue;
+            int n[PRED_KINDS] = {0};
             for (int i = 0; i < MAX_PREDATORS; i++) {
                 const predator_t *pd = &g.predators[i];
-                n += pd->alive && pd->kind == PRED_SHARK && in_bubble(p, pd->x, pd->y);
+                if (pd->alive && pd->kind < PRED_KINDS && in_bubble(p, pd->x, pd->y)) n[pd->kind]++;
             }
-            if (n < BIOME_SHARKS[biome_at(p->x, p->y)]) spawn_shark(p);
+            uint8_t biome = biome_at(p->x, p->y);
+            if (n[PRED_SHARK] < BIOME_SHARKS[biome]) spawn_shark(p);
+            if (n[PRED_BOTO] + 2 <= BIOME_BOTOS[biome]) spawn_botos(p);
+            if (n[PRED_JELLY] < BIOME_JELLY_BLOOMS[biome] * JELLY_BLOOM_MIN) spawn_jelly_bloom(p);
+            if (n[PRED_BARRACUDA] < BIOME_BARRACUDA_SCHOOLS[biome] * 4) spawn_barracudas(p);
+            if (n[PRED_GATOR] < BIOME_GATORS[biome]) spawn_gator(p);
+            if (n[PRED_ORCA] < BIOME_ORCAS[biome]) spawn_orca(p);
         }
     }
 }
@@ -2033,7 +2829,7 @@ static void ghost_sunk(void) {
         uint32_t share = (uint32_t)((uint64_t)GHOST_BOUNTY_CENTS * g.ghost_dmg[i] / total);
         profile_t *pr = prof(&g.players[i]);
         pr->money += share;
-        storage_save(g.players[i].profile, pr);
+        save(&g.players[i]);
         send_event(i, EV_PREDATOR_KILL, PRED_GHOST, g.ghost_dmg[i], share);
         give_random_item(i);
     }
@@ -2064,7 +2860,7 @@ static void storm(int slot) {
     player_t *p = &g.players[slot];
     if (g.tick % STORM_PUSH_EVERY == 0) {
         int nx = p->x + g.event.dx, ny = p->y + g.event.dy;
-        if (tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny;
+        if (tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny, p->px += g.event.dx * 256, p->py += g.event.dy * 256;
     }
     if (g.tick % STORM_HURT_EVERY == 0 && hp(p) > 0) {
         prof(p)->damage++;
@@ -2091,8 +2887,44 @@ static void update_weather(void) {
 }
 
 // --- bosses -------------------------------------------------------------------
+//
+// Desde a v1.3 cada boss tem uma lista de golpes (BOSS_MOVES). Um golpe passa
+// por quatro etapas:
+//   APPROACH: chega perto do alvo (só a investida precisa; no máximo 4 s);
+//   WARN:     avisa onde vai bater (o cliente desenha), e dá para desviar;
+//   HIT:      bate;
+//   REST:     descansa (30% menos na fase 2, abaixo de metade da vida).
+// Quem escolhe o golpe é um bandido (brain.c), um por tipo de boss, que lembra
+// de uma aparição para a outra. A recompensa de um golpe é o dano que ele deu
+// (x10) menos o dano que o boss levou do começo do golpe até o fim do
+// descanso. Contra quem luta de longe, ele aprende a usar o que alcança longe;
+// contra quem chega perto, o que pega de perto. O último golpe da lista só
+// entra na fase 2.
 
-// O Megalodon só nada no fundo; nenhum boss entra em zona segura.
+typedef struct {
+    uint8_t move; // BMOVE_*
+    uint8_t warn; // ticks de aviso
+    uint8_t hit;  // ticks batendo
+    uint8_t rest; // ticks descansando depois
+} boss_move_t;
+
+static const struct {
+    uint8_t count;
+    boss_move_t m[BOSS_MOVES_MAX];
+} BOSS_MOVES[BOSS_COUNT] = {
+    [BOSS_MEGALODON] = {3, {{BMOVE_CHARGE, 5, 20, 30}, {BMOVE_DIVE, 20, 1, 40}, {BMOVE_FRENZY, 5, 60, 40}}},
+    [BOSS_KRAKEN] = {4, {{BMOVE_GRAB, 8, 5, 25}, {BMOVE_DASH, 8, 5, 35}, {BMOVE_INK, 6, 5, 30}, {BMOVE_WHIRL, 6, 40, 50}}},
+    [BOSS_CTHULHU] = {3, {{BMOVE_RING, 5, 5, 45}, {BMOVE_CALL, 10, 1, 60}, {BMOVE_GAZE, 10, 3, 45}}},
+};
+
+// 16 direções a cada 22,5 graus, com comprimento ~8 (para mirar tiros sem seno).
+static const int8_t DIR16_X[16] = {8, 7, 6, 3, 0, -3, -6, -7, -8, -7, -6, -3, 0, 3, 6, 7};
+static const int8_t DIR16_Y[16] = {0, 3, 6, 7, 8, 7, 6, 3, 0, -3, -6, -7, -8, -7, -6, -3};
+// 12 direções a cada 30 graus, para o anel de tinta.
+static const int8_t DIR12_X[12] = {8, 7, 4, 0, -4, -7, -8, -7, -4, 0, 4, 7};
+static const int8_t DIR12_Y[12] = {0, 4, 7, 8, 7, 4, 0, -4, -7, -8, -7, -4};
+
+// O Megalodon e o Kraken só nadam no fundo; nenhum boss entra em zona segura.
 static int boss_water(int x, int y) {
     tile_t t = tile(x, y);
     int ok = g.boss.kind == BOSS_CTHULHU ? tile_is_water(t) : t == TILE_DEEP;
@@ -2108,30 +2940,43 @@ static int boss_step(int dx, int dy) {
     return 0;
 }
 
-// Anda `speed` células por segundo atrás do alvo, ou passeando se não tem.
-static void boss_swim(const player_t *prey, int speed) {
+// Anda `speed` células por segundo até (tx, ty). Devolve 1 se chegou (a 1 célula).
+static int boss_go(int tx, int ty, int speed) {
     boss_t *b = &g.boss;
     b->move_budget += speed;
     while (b->move_budget >= 10) {
         b->move_budget -= 10;
-        if (prey) {
-            if (iabs(prey->x - b->x) <= 1 && iabs(prey->y - b->y) <= 1) break; // já está em cima
-            boss_step((prey->x > b->x) - (prey->x < b->x), (prey->y > b->y) - (prey->y < b->y));
-        } else if (!boss_step(DIR_X[b->heading], DIR_Y[b->heading]) || rnd_below(10) == 0) {
-            b->heading = (uint8_t)rnd_below(8);
-        }
+        if (iabs(tx - b->x) <= 1 && iabs(ty - b->y) <= 1) return 1;
+        if (!boss_step((tx > b->x) - (tx < b->x), (ty > b->y) - (ty < b->y))) return 0;
+    }
+    return iabs(tx - b->x) <= 1 && iabs(ty - b->y) <= 1;
+}
+
+// Anda atrás do barco, ou passeando se não tem.
+static void boss_swim(const player_t *prey, int speed) {
+    boss_t *b = &g.boss;
+    if (prey) { boss_go(prey->x, prey->y, speed); return; }
+    b->move_budget += speed;
+    while (b->move_budget >= 10) {
+        b->move_budget -= 10;
+        if (!boss_step(DIR_X[b->heading], DIR_Y[b->heading]) || rnd_below(10) == 0) b->heading = (uint8_t)rnd_below(8);
     }
 }
 
-// Dano do boss num barco. Igual tiro: com vida 0, afunda.
+// Dano do boss num barco. Igual tiro: com vida 0, afunda. Conta para o golpe.
 static void boss_hurt(int slot, int dmg) {
     player_t *p = &g.players[slot];
     profile_t *pr = prof(p);
+    int before = hp(p);
     pr->damage = (uint16_t)(pr->damage + dmg > hp_max(p) ? hp_max(p) : pr->damage + dmg);
     update_stats(p);
+    g.boss.dealt += before - hp(p);
     send_event(slot, EV_HURT, (uint8_t)(KILLER_BOSS + g.boss.kind), (uint16_t)dmg, (uint32_t)hp(p));
     if (hp(p) == 0) die(slot, KILLER_BOSS + g.boss.kind);
 }
+
+// Barco que o boss pode atacar: jogando e fora da zona segura.
+static int boss_can_hit(const player_t *p) { return p->state == SLOT_PLAYING && !in_safe_zone(p->x, p->y); }
 
 // O barco mais perto, fora da zona segura, até `range` células. -1 se nenhum.
 static int boss_nearest(int range) {
@@ -2140,88 +2985,244 @@ static int boss_nearest(int range) {
     for (int t = 0; t < MAX_PLAYERS; t++) {
         const player_t *p = &g.players[t];
         int dx = p->x - g.boss.x, dy = p->y - g.boss.y;
-        if (p->state == SLOT_PLAYING && !in_safe_zone(p->x, p->y) && dist2(dx, dy) < best)
-            best = dist2(dx, dy), found = t;
+        if (boss_can_hit(p) && dist2(dx, dy) < best) best = dist2(dx, dy), found = t;
     }
     return found;
 }
 
-// Megalodon: nada atrás do barco mais perto e, chegando a 12 células, dá uma
-// investida rápida demais para fugir. Se morder, tira 25; depois descansa.
-static void update_megalodon(void) {
+// Bate em todo barco a até `r` células de (x, y), uma vez por golpe (hitmask).
+static void boss_hurt_around(int x, int y, int r, int dmg) {
+    for (int t = 0; t < MAX_PLAYERS; t++) {
+        player_t *p = &g.players[t];
+        if (!boss_can_hit(p) || g.boss.hitmask[t] || dist2(p->x - x, p->y - y) > (int64_t)r * r) continue;
+        g.boss.hitmask[t] = 1;
+        boss_hurt(t, dmg);
+    }
+}
+
+// Ponto a `len` células do boss na direção de (tx, ty).
+static void boss_aim(int tx, int ty, int len, int32_t *ox, int32_t *oy) {
+    const boss_t *b = &g.boss;
+    int dx = tx - b->x, dy = ty - b->y;
+    uint32_t d = isqrt((uint32_t)(dx * dx + dy * dy));
+    if (d == 0) dx = 1, dy = 0, d = 1;
+    *ox = b->x + dx * len / (int)d;
+    *oy = b->y + dy * len / (int)d;
+}
+
+// (px, py) está a até r células do segmento (ax, ay)-(bx, by)? Acha o ponto do
+// segmento mais perto (a + v * t, com t de 0 a 1 em "len2-ésimos") e mede.
+static int near_segment(int px, int py, int ax, int ay, int bx, int by, int r) {
+    int64_t vx = bx - ax, vy = by - ay;
+    int64_t len2 = vx * vx + vy * vy, t = len2 ? (px - ax) * vx + (py - ay) * vy : 0;
+    if (t < 0) t = 0;
+    if (t > len2) t = len2;
+    int64_t cx = ax + (len2 ? vx * t / len2 : 0), cy = ay + (len2 ? vy * t / len2 : 0);
+    return dist2((int)(px - cx), (int)(py - cy)) <= (int64_t)r * r;
+}
+
+// Golpe `i` da lista do boss de agora.
+static const boss_move_t *boss_move(int i) { return &BOSS_MOVES[g.boss.kind].m[i]; }
+
+// Escolhe o próximo golpe (o bandido do tipo de boss) e começa.
+static void boss_start_move(void) {
+    boss_t *b = &g.boss;
+    int n = BOSS_MOVES[b->kind].count - (b->phase == 2 ? 0 : 1); // o último só na fase 2
+    brain_t *br = &g.boss_brain[b->kind];
+    int pick = brain_choose_n(br, n);
+    if (b->move_count && pick == b->slot && b->repeats >= BOSS_MAX_REPEAT) {
+        // Já usou duas vezes seguidas: vai o golpe que está há mais tempo parado.
+        int other = -1;
+        for (int i = 0; i < n; i++)
+            if (i != pick && (other < 0 || br->last[i] < br->last[other])) other = i;
+        if (other >= 0) pick = other, br->current = (uint8_t)other, br->last[other] = br->round;
+    }
+    b->repeats = (uint8_t)(b->move_count && pick == b->slot ? b->repeats + 1 : 1);
+    b->move_count++;
+    b->slot = (uint8_t)pick;
+    b->move = boss_move(b->slot)->move;
+    b->stage = BSTAGE_APPROACH;
+    b->timer = BOSS_APPROACH_MAX;
+    b->dealt = b->taken = 0;
+    memset(b->hitmask, 0, sizeof b->hitmask);
+}
+
+// Chegou a hora de avisar: trava o ponto do golpe (tx, ty).
+static void boss_warn(const player_t *prey) {
+    boss_t *b = &g.boss;
+    b->stage = BSTAGE_WARN;
+    b->timer = boss_move(b->slot)->warn;
+    switch (b->move) {
+    case BMOVE_CHARGE:
+    case BMOVE_DIVE: b->tx = prey->x, b->ty = prey->y; break;
+    case BMOVE_DASH: boss_aim(prey->x, prey->y, KRAKEN_DASH_LEN, &b->tx, &b->ty); break;
+    case BMOVE_GAZE: boss_aim(prey->x, prey->y, CTHULHU_GAZE_LEN, &b->tx, &b->ty); break;
+    default: b->tx = b->x, b->ty = b->y; break; // golpes em volta dele
+    }
+}
+
+// O primeiro tick batendo: o que acontece de uma vez.
+static void boss_hit_start(void) {
+    boss_t *b = &g.boss;
+    switch (b->move) {
+    case BMOVE_DIVE: {
+        // Sai embaixo do círculo (se for fundo), e quem está nele leva a mordida.
+        int nx = b->tx, ny = b->ty;
+        if (boss_water(nx, ny)) b->x = nx, b->y = ny;
+        boss_hurt_around(b->tx, b->ty, MEGA_DIVE_R, MEGA_DIVE_DAMAGE);
+        break;
+    }
+    case BMOVE_GRAB: {
+        // Os tentáculos agarram os 3 barcos mais perto (até 12 células): tiram
+        // vida, prendem por 2 s e puxam o barco para perto dele.
+        for (int arm = 0; arm < KRAKEN_ARMS; arm++) {
+            int64_t best = KRAKEN_REACH * KRAKEN_REACH + 1;
+            int slot = -1;
+            for (int t = 0; t < MAX_PLAYERS; t++) {
+                const player_t *p = &g.players[t];
+                int dx = p->x - b->x, dy = p->y - b->y;
+                if (boss_can_hit(p) && !b->hitmask[t] && dist2(dx, dy) < best) best = dist2(dx, dy), slot = t;
+            }
+            if (slot < 0) break;
+            b->hitmask[slot] = 1;
+            player_t *p = &g.players[slot];
+            for (int i = 0; i < KRAKEN_PULL; i++) {
+                int nx = p->x + ((b->x > p->x) - (b->x < p->x)), ny = p->y + ((b->y > p->y) - (b->y < p->y));
+                if (iabs(nx - b->x) <= 1 && iabs(ny - b->y) <= 1) break; // já está colado nele
+                if (tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny;
+            }
+            p->grabbed = GRAB_TICKS;
+            p->vel = 0;
+            boss_hurt(slot, KRAKEN_DAMAGE);
+        }
+        break;
+    }
+    case BMOVE_INK:
+        for (int d = 0; d < KRAKEN_INK_SHOTS; d++)
+            spawn_shot(KILLER_BOSS + BOSS_KRAKEN, b->x, b->y, b->x + DIR12_X[d], b->y + DIR12_Y[d], KRAKEN_INK_SPEED,
+                       KRAKEN_INK_RANGE, KRAKEN_INK_DAMAGE, FX_NONE);
+        break;
+    case BMOVE_RING:
+        // 8 tiros a cada 45 graus; cada anel gira 22,5 graus em relação ao anterior,
+        // então o buraco seguro muda de lugar.
+        for (int d = 0; d < 8; d++) {
+            int i = (d * 2 + b->spin) % 16;
+            spawn_shot(KILLER_BOSS + BOSS_CTHULHU, b->x, b->y, b->x + DIR16_X[i], b->y + DIR16_Y[i], CTHULHU_RING_SPEED,
+                       CTHULHU_RING_RANGE, CTHULHU_RING_DAMAGE, FX_NONE);
+        }
+        b->spin ^= 1;
+        break;
+    case BMOVE_CALL:
+        if (b->target >= 0)
+            for (int i = 0; i < CTHULHU_CALL_SHARKS; i++) {
+                int s = spawn_shark(&g.players[b->target]);
+                if (s >= 0) g.predators[s].summoned = 1; // a mordida dele conta para o Cthulhu
+            }
+        break;
+    case BMOVE_GAZE:
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *p = &g.players[t];
+            if (boss_can_hit(p) && near_segment(p->x, p->y, b->x, b->y, b->tx, b->ty, 1)) {
+                b->hitmask[t] = 1;
+                boss_hurt(t, CTHULHU_GAZE_DAMAGE);
+            }
+        }
+        break;
+    }
+}
+
+// Cada tick batendo: os golpes que duram (investida, dash, frenesi, redemoinho).
+static void boss_hit_tick(const player_t *prey, int elapsed) {
+    boss_t *b = &g.boss;
+    switch (b->move) {
+    case BMOVE_CHARGE:
+        // Corre até o ponto avisado. Morde quem estiver colado, uma vez.
+        if (boss_go(b->tx, b->ty, MEGA_CHARGE_SPEED)) b->timer = 1;
+        boss_hurt_around(b->x, b->y, BOSSES[b->kind].r, MEGA_BITE);
+        break;
+    case BMOVE_DASH:
+        // 2 células por tick em linha reta; quem estiver no caminho leva o dano.
+        for (int i = 0; i < 2; i++) {
+            if (b->x == b->tx && b->y == b->ty) break;
+            int sx = (b->tx > b->x) - (b->tx < b->x), sy = (b->ty > b->y) - (b->ty < b->y);
+            if (!boss_step(sx, sy)) { b->timer = 1; break; }
+            boss_hurt_around(b->x, b->y, BOSSES[b->kind].r + 1, KRAKEN_DASH_DAMAGE);
+        }
+        break;
+    case BMOVE_FRENZY:
+        if (prey) boss_go(prey->x, prey->y, MEGA_FRENZY_SPEED);
+        if (elapsed % MEGA_FRENZY_EVERY == 0) {
+            memset(b->hitmask, 0, sizeof b->hitmask); // morde de novo a cada 1,5 s
+            boss_hurt_around(b->x, b->y, BOSSES[b->kind].r, MEGA_FRENZY_BITE);
+        }
+        break;
+    case BMOVE_WHIRL:
+        if (elapsed % KRAKEN_WHIRL_EVERY) break;
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            player_t *p = &g.players[t];
+            if (!boss_can_hit(p) || far_from(p->x, p->y, b->x, b->y, KRAKEN_WHIRL_R)) continue;
+            int nx = p->x + ((b->x > p->x) - (b->x < p->x)), ny = p->y + ((b->y > p->y) - (b->y < p->y));
+            if ((iabs(nx - b->x) > 1 || iabs(ny - b->y) > 1) && tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny;
+            p->vel = 0;
+            boss_hurt(t, KRAKEN_WHIRL_DAMAGE);
+        }
+        break;
+    }
+}
+
+// Fim do descanso: o golpe rendeu (dano dado x10) - (dano levado).
+static void boss_end_move(void) {
+    boss_t *b = &g.boss;
+    brain_reward(&g.boss_brain[b->kind], b->dealt * BOSS_REWARD_DEALT - b->taken * BOSS_REWARD_TAKEN);
+    b->stage = BSTAGE_NONE;
+    b->move = BMOVE_NONE;
+}
+
+static void update_boss_moves(void) {
     boss_t *b = &g.boss;
     if (b->target >= 0) {
         const player_t *t = &g.players[b->target];
-        if (t->state != SLOT_PLAYING || in_safe_zone(t->x, t->y) || far_from(t->x, t->y, b->x, b->y, BOSS_SENSE * 2))
-            b->target = -1, b->attack = 0;
+        if (!boss_can_hit(t) || far_from(t->x, t->y, b->x, b->y, BOSS_SENSE * 2)) b->target = -1;
     }
     if (b->target < 0 && g.tick % TICK_HZ == 0) b->target = (int8_t)boss_nearest(BOSS_SENSE);
     const player_t *prey = b->target >= 0 ? &g.players[b->target] : 0;
-    if (prey && !b->attack && !b->rest && !far_from(prey->x, prey->y, b->x, b->y, MEGA_CHARGE_FROM))
-        b->attack = MEGA_CHARGE_TIME;
-    boss_swim(prey, b->attack ? MEGA_CHARGE_SPEED : MEGA_SPEED);
-    if (!b->attack) return;
-    b->attack--;
-    if (iabs(prey->x - b->x) <= 1 && iabs(prey->y - b->y) <= 1) {
-        b->attack = 0;
-        b->rest = MEGA_REST;
-        boss_hurt(b->target, MEGA_BITE);
-    } else if (!b->attack) {
-        b->rest = MEGA_REST; // errou: cansou do mesmo jeito
-    }
-}
+    b->phase = b->hp * 2 < b->hp_max ? 2 : 1;
+    int speed = b->kind == BOSS_MEGALODON ? MEGA_SPEED : b->kind == BOSS_CTHULHU ? CTHULHU_SPEED : 0;
 
-// Kraken: fica parado no fundo e, a cada 3 s, os tentáculos agarram os 3
-// barcos mais perto (até 12 células): tiram vida, prendem por 2 s e puxam
-// o barco para perto dele. Quem tem arma de longe bate sem ser pego.
-static void update_kraken(void) {
-    boss_t *b = &g.boss;
-    if (b->attack) b->attack--;
-    if (b->rest) return;
-    b->rest = KRAKEN_EVERY;
-    uint8_t taken[MAX_PLAYERS] = {0};
-    for (int arm = 0; arm < KRAKEN_ARMS; arm++) {
-        int64_t best = KRAKEN_REACH * KRAKEN_REACH + 1;
-        int slot = -1;
-        for (int t = 0; t < MAX_PLAYERS; t++) {
-            const player_t *p = &g.players[t];
-            int dx = p->x - b->x, dy = p->y - b->y;
-            if (p->state == SLOT_PLAYING && !taken[t] && !in_safe_zone(p->x, p->y) && dist2(dx, dy) < best)
-                best = dist2(dx, dy), slot = t;
-        }
-        if (slot < 0) break;
-        taken[slot] = 1;
-        b->attack = 5; // o cliente desenha os tentáculos por meio segundo
-        player_t *p = &g.players[slot];
-        for (int i = 0; i < KRAKEN_PULL; i++) {
-            int nx = p->x + ((b->x > p->x) - (b->x < p->x)), ny = p->y + ((b->y > p->y) - (b->y < p->y));
-            if (iabs(nx - b->x) <= 1 && iabs(ny - b->y) <= 1) break; // já está colado nele
-            if (tile_is_sailable(tile(nx, ny))) p->x = nx, p->y = ny;
-        }
-        p->grabbed = GRAB_TICKS;
-        p->vel = 0;
-        boss_hurt(slot, KRAKEN_DAMAGE);
+    switch (b->stage) {
+    case BSTAGE_NONE:
+        boss_swim(prey, speed);
+        if (prey) boss_start_move();
+        break;
+    case BSTAGE_APPROACH:
+        if (!prey) { b->stage = BSTAGE_NONE, b->move = BMOVE_NONE; break; } // perdeu o alvo: desiste (sem nota)
+        boss_swim(prey, speed);
+        if (--b->timer == 0 || b->move != BMOVE_CHARGE ||
+            !far_from(prey->x, prey->y, b->x, b->y, MEGA_CHARGE_FROM))
+            boss_warn(prey);
+        break;
+    case BSTAGE_WARN:
+        // Parado, avisando. No mergulho, o círculo segue o barco até travar.
+        if (b->move == BMOVE_DIVE && prey && b->timer > MEGA_DIVE_LOCK) b->tx = prey->x, b->ty = prey->y;
+        if (--b->timer) break;
+        b->stage = BSTAGE_HIT;
+        b->timer = boss_move(b->slot)->hit;
+        boss_hit_start();
+        break;
+    case BSTAGE_HIT: {
+        int elapsed = boss_move(b->slot)->hit - b->timer;
+        boss_hit_tick(prey, elapsed);
+        if (--b->timer) break;
+        b->stage = BSTAGE_REST;
+        int rest = boss_move(b->slot)->rest;
+        b->timer = (uint8_t)(b->phase == 2 ? rest * BOSS_PHASE2_REST_PCT / 100 : rest);
+        break;
     }
-}
-
-// Cthulhu: vem devagar atrás do barco mais perto e, a cada 5 s, solta um anel
-// de 8 tiros em volta. Quem chega a 15 células dele fica louco (is_mad).
-static void update_cthulhu(void) {
-    boss_t *b = &g.boss;
-    if (b->attack) b->attack--;
-    if (b->target >= 0) {
-        const player_t *t = &g.players[b->target];
-        if (t->state != SLOT_PLAYING || in_safe_zone(t->x, t->y) || far_from(t->x, t->y, b->x, b->y, BOSS_SENSE * 2))
-            b->target = -1;
+    case BSTAGE_REST:
+        boss_swim(prey, speed);
+        if (--b->timer == 0) boss_end_move();
+        break;
     }
-    if (b->target < 0 && g.tick % TICK_HZ == 0) b->target = (int8_t)boss_nearest(BOSS_SENSE);
-    boss_swim(b->target >= 0 ? &g.players[b->target] : 0, CTHULHU_SPEED);
-    if (b->rest || b->target < 0) return; // sem ninguém por perto, não gasta o anel
-    b->rest = CTHULHU_RING_EVERY;
-    b->attack = 5;
-    for (int d = 0; d < 8; d++)
-        spawn_shot(KILLER_BOSS + BOSS_CTHULHU, b->x, b->y, b->x + 8 * DIR_X[d], b->y + 8 * DIR_Y[d], CTHULHU_RING_SPEED,
-                   CTHULHU_RING_RANGE, CTHULHU_RING_DAMAGE, FX_NONE);
 }
 
 // Loucura do Cthulhu: barco perto dele (e fora da zona segura) tem o leme invertido.
@@ -2250,7 +3251,7 @@ static int boss_spot(int *ox, int *oy) {
 
 static void start_boss(uint8_t kind) {
     uint8_t online = 0;
-    for (int i = 0; i < MAX_PLAYERS; i++) online += g.players[i].state == SLOT_PLAYING;
+    for (int i = 0; i < MAX_PLAYERS; i++) online += is_human(&g.players[i]);
     g.next_boss = g.tick + BOSS_GAP + rnd_below(BOSS_GAP);
     if (!online) { g.next_boss = g.tick + 60 * TICK_HZ; return; } // ninguém para enfrentar: espera
     g.boss = (boss_t){.kind = kind, .target = -1};
@@ -2300,7 +3301,7 @@ static void boss_killed(void) {
         send_event(i, EV_BOSS_REWARD, b->kind, b->dmg[i], share);
         if (i != mvp && (uint32_t)b->dmg[i] * 100 >= total * BOSS_HELPER_PCT) give_random_item(i);
         if (i == mvp) send_inventory(i);
-        storage_save(g.players[i].profile, pr);
+        save(&g.players[i]);
     }
     // `count` 1 = afundou; `value` = slot de quem levou a arma + 1 (0 = ninguém).
     event_all(EV_BOSS_END, b->kind, 1, (uint32_t)(mvp + 1));
@@ -2312,11 +3313,13 @@ static void boss_killed(void) {
 static int hit_boss(const shot_t *sh, int cx, int cy) {
     boss_t *b = &g.boss;
     if (!b->kind || b->hp <= 0) return 0;
+    if (b->move == BMOVE_DIVE && b->stage == BSTAGE_WARN) return 0; // mergulhado: o tiro passa por cima
     int r = BOSSES[b->kind].r, dx = cx - b->x, dy = cy - b->y;
     if (dist2(dx, dy) > r * r) return 0;
     int shooter = g.players[sh->owner].state == SLOT_PLAYING ? sh->owner : -1;
     int dmg = sh->damage < b->hp ? sh->damage : b->hp;
     b->hp = (int16_t)(b->hp - dmg);
+    b->taken += dmg;
     if (shooter >= 0) {
         b->dmg[shooter] = (uint16_t)(b->dmg[shooter] + dmg);
         send_event(shooter, EV_BOSS_HIT, b->kind, (uint16_t)dmg, (uint32_t)b->hp);
@@ -2339,45 +3342,51 @@ static void update_boss(void) {
         return;
     }
     if (b->grabbed) b->grabbed--;
-    if (b->rest) b->rest--;
-    if (b->kind == BOSS_MEGALODON) update_megalodon();
-    if (b->kind == BOSS_KRAKEN) update_kraken();
-    if (b->kind == BOSS_CTHULHU) update_cthulhu();
+    update_boss_moves();
 }
 
 static void update_player(int slot) {
     player_t *p = &g.players[slot];
-    // Inércia: com tecla apertada acelera 1 célula/s por tick; soltou,
-    // o barco desliza e perde 1 célula/s a cada 2 ticks.
+    // Alguém pôs o barco noutra célula (cais, reboque, nascer...): a posição
+    // contínua vai para o meio dela.
+    if (p->px >> 8 != p->x || p->py >> 8 != p->y) p->px = p->x * 256 + 128, p->py = p->y * 256 + 128;
+    // Leme e acelerador. Teclado: segurando uma direção, a proa vira para ela
+    // e o barco acelera; soltou, desliza. C_STEER: acelerador e leme direto.
     // Louco pelo Cthulhu: o leme responde ao contrário.
-    int want = is_mad(p) ? dir_index(-p->dx, -p->dy) : dir_index(p->dx, p->dy);
-    if (want >= 0) {
-        steer(p, want);
-        if (p->vel < p->speed) p->vel++;
-    } else if (p->vel > 0 && g.tick % 2 == 0) {
-        p->vel--;
+    int mad = is_mad(p);
+    if (p->steer_mode) {
+        steer_rudder(p, mad ? -p->rudder : p->rudder);
+        accelerate(p, p->throttle);
+    } else {
+        int want = mad ? dir_index(-p->dx, -p->dy) : dir_index(p->dx, p->dy);
+        if (want >= 0) steer_to(p, want);
+        accelerate(p, want >= 0 ? 127 : 0);
     }
-    if (p->vel > p->speed) p->vel = p->speed; // tirou o motor, por exemplo
-    if (p->grabbed) p->grabbed--, p->vel = 0; // preso pelo Tentáculo: vira, mas não anda
+    if (p->grabbed) p->grabbed--, p->speed_q = 0; // preso pelo Tentáculo: vira, mas não anda
+    if (p->speed_q > JELLY_SLOW * SPEED_Q && pred_near(p, PRED_JELLY, 1)) p->speed_q = JELLY_SLOW * SPEED_Q; // no meio das águas-vivas
+    p->vel = (uint8_t)(p->speed_q / SPEED_Q);
     if (p->reload) p->reload--;
-    int moved = 0;
-    p->move_budget += p->vel; // vel células/s = vel décimos por tick
-    while (p->move_budget >= 10) {
-        p->move_budget -= 10;
-        if (!try_move(p)) {
+    // Anda speed_q / 16 células/s, em passos de até meia célula.
+    int dist = p->speed_q * 256 / SPEED_Q / TICK_HZ, moved = 0; // em 1/256 de célula neste tick
+    int cs = cos_q14(p->angle), sn = sin_q14(p->angle);
+    for (int left = dist; left > 0;) {
+        int d = left > 128 ? 128 : left;
+        left -= d;
+        if (!try_move(p, cs * d / 16384, sn * d / 16384)) {
             crash(slot);
             break;
         }
-        moved = 1;
+        moved += d;
         p->blocked = 0;
     }
-    if (p->vel == 0) p->move_budget = 0;
+    p->x = p->px >> 8, p->y = p->py >> 8;
     int in_storm = in_event(WORLD_STORM, p->x, p->y);
     if (in_storm) storm(slot);
     prof(p)->x = (uint16_t)p->x;
     prof(p)->y = (uint16_t)p->y;
     prof(p)->map_version = MAP_VERSION;
-    pick_up(slot);
+    if (!p->ai) pick_up(slot); // NPC não recolhe bag nem coroa
+    else if (is_pirate(slot)) pirate_pick_up(slot); // o pirata recolhe, e fica com os peixes
 
     // Produção = % a mais na chance de pescar. +50 de produção: 6% vira 9%.
     int production = p->stats[STAT_PRODUCTION] > -100 ? p->stats[STAT_PRODUCTION] : -100;
@@ -2385,7 +3394,12 @@ static void update_player(int slot) {
     uint32_t school = (uint32_t)(SCHOOL_CATCH_PCT * 10 * (100 + production) / 100);
     if (in_storm) passive = passive * STORM_CATCH_PCT / 100, school = school * STORM_CATCH_PCT / 100;
     if (g.weather.kind == WEATHER_RAIN) passive = passive * RAIN_CATCH_PCT / 100, school = school * RAIN_CATCH_PCT / 100;
-    if (moved && chance_permille(with_stock(passive, p->x, p->y))) {
+    if (boto_helps(p)) passive = passive * BOTO_CATCH_PCT / 100; // os botos cercam o peixe
+    if (is_pirate(slot)) passive = school = 0; // pirata não pesca: o porão dele é só de saque
+    // Uma chance de pescar a cada célula andada, como quando o barco pulava de célula em célula.
+    p->fish_dist = (uint16_t)(p->fish_dist + moved);
+    for (; p->fish_dist >= 256; p->fish_dist -= 256) {
+        if (!chance_permille(with_stock(passive, p->x, p->y))) continue;
         uint8_t sp = fish_roll(tile(p->x, p->y), biome_at(p->x, p->y), rnd());
         if (sp != FISH_NONE) add_fish(slot, sp, 1);
     }
@@ -2411,7 +3425,7 @@ static void update_schools(void) {
     int free_i = 0;
     for (int t = 0; t < MAX_PLAYERS; t++) {
         const player_t *p = &g.players[t];
-        if (p->state != SLOT_PLAYING) continue;
+        if (!is_human(p)) continue;
         int have = 0, want = SCHOOLS_PER_BOAT * BIOME_SCHOOL_PCT[biome_at(p->x, p->y)] / 100;
         for (int i = 0; i < MAX_SCHOOLS; i++) have += g.schools[i].alive && in_bubble(p, g.schools[i].x, g.schools[i].y);
         for (int attempts = 300; have < want && attempts > 0; attempts--) {
@@ -2582,6 +3596,7 @@ static void join(int slot, const uint8_t *data, size_t len) {
     send_prices(slot); // depois de descobrir as vilas em volta: o balcão mais perto pode ser uma delas
     send_marks(slot);
     send_waypoints(slot);
+    send_favors(slot);
     send_inventory(slot);
     send_boat(slot);
     send_rank(-1);
@@ -2699,6 +3714,1247 @@ static void place_armory(void) {
     }
 }
 
+// --- pescadores NPC ----------------------------------------------------------
+//
+// Cada NPC é um barco de verdade (player_t com ai = 1): pesca, vende, bate na
+// costa, toma mordida e morre igual a qualquer um. A diferença é que, em vez
+// de teclas, quem preenche dx e dy é o npc_think(), uma vez por tick.
+//
+// Uma viagem = sair do cais, pescar e vender. Duas camadas:
+//   - o cérebro (brain.c) escolhe a ESTRATÉGIA no começo da viagem e, no fim,
+//     recebe quanto ela rendeu por minuto;
+//   - as regras abaixo EXECUTAM a estratégia: para onde ir, quando voltar e
+//     onde vender. Essas não aprendem nada.
+
+#define NPC_FULL_PCT 90                  // volta com o porão 90% cheio,
+#define NPC_FISH_TIME (5 * 60 * TICK_HZ) // ou depois de 5 min pescando,
+#define NPC_HURT_PCT 40                  // ou com menos de 40% da vida, ou se um bicho o caça
+#define NPC_AREA_R 12        // pesca andando a até 12 células do centro da área
+#define NPC_NEAR_MIN 20      // "perto de casa": área entre 20 e 50 células do cais de casa
+#define NPC_NEAR_MAX 50
+#define NPC_FAR_MIN 60       // "estoque cheio" e "vila": entre 60 e 150
+#define NPC_FAR_MAX 150
+#define NPC_SCHOOL_RANGE 150 // procura cardume a até 150 células
+#define NPC_SHOP_RANGE 300   // e balcão para vender a até 300
+#define NPC_OFF_PATH 3       // saiu mais que isso do caminho: recalcula
+#define NPC_STUCK 20         // 2 s sem sair do lugar: recalcula
+#define NPC_MAX_REPLANS 6    // depois disso, tenta um rumo qualquer por uns instantes
+#define NPC_GOING_TIME (3 * 60 * TICK_HZ)  // 3 min sem chegar na área: pesca onde está
+#define NPC_TRIP_TIME (20 * 60 * TICK_HZ)  // 20 min de viagem: chama o reboque
+#define NPC_TOW_CENTS 5000                 // o reboque até em casa custa $50
+#define NPC_VILLAGE_LIVE 300  // vila a até 300 células de alguém: os NPCs dela vão para o mar
+#define NPC_VILLAGE_LEAVE 500 // ninguém a até 500 da vila nem do barco: o NPC vai embora
+#define NPC_PIRATE_SLOTS 4    // os NPCs de vila não ocupam os últimos 4 slots: ficam para os piratas (PIRATE_MAX)
+
+static const char *NPC_NAMES[NPC_MAX] = {
+    "Seu Ze", "Dona Cida", "Tonho", "Biu", "Neca", "Dito", "Juca", "Lia",
+    "Mane", "Tiao", "Rosa", "Quinzinho", "Nhanha", "Bento", "Firmino", "Didi",
+    "Ditinho", "Zefa", "Nego", "Cotinha", "Lalau", "Mariazinha", "Chico", "Joca",
+    "Toninho", "Bastiao", "Cleide", "Vadinho", "Naninha", "Zezinho", "Lurdes", "Pedrao",
+    "Dorinha", "Zeca", "Ritinha", "Valdo", "Fia", "Tuca", "Nino", "Dona Lu",
+    "Seu Bia", "Cacau", "Jaco", "Nena", "Duda", "Lico", "Tata", "Beto",
+    "Cissa", "Jonas", "Maneco", "Dete", "Zuza", "Lalo", "Preta", "Nilo",
+    "Tunico", "Geraldo", "Nonato", "Cema", "Quita", "Totonho", "Zilda", "Bira",
+};
+
+static npc_t *npc_of(int slot) { return &g.npcs[slot - HUMAN_SLOTS]; }
+static int sign(int v) { return (v > 0) - (v < 0); }
+
+// Uma célula de água entre `min` e `max` células de (cx, cy). 0 se não achou.
+static int water_in_ring(int cx, int cy, int min, int max, int *x, int *y) {
+    for (int tries = 0; tries < 60; tries++) {
+        int dx = (int)rnd_below(2 * max + 1) - max, dy = (int)rnd_below(2 * max + 1) - max;
+        if (cheb(dx, dy) < min || !tile_is_water(tile(cx + dx, cy + dy))) continue;
+        *x = cx + dx, *y = cy + dy;
+        return 1;
+    }
+    return 0;
+}
+
+// O cardume vivo mais perto do barco, a até NPC_SCHOOL_RANGE (-1 = nenhum).
+static int npc_nearest_school(const player_t *p) {
+    int best = -1, best_d = NPC_SCHOOL_RANGE + 1;
+    for (int i = 0; i < MAX_SCHOOLS; i++) {
+        const school_t *s = &g.schools[i];
+        if (!s->alive) continue;
+        int d = cheb(s->x - p->x, s->y - p->y);
+        if (d < best_d) best_d = d, best = i;
+    }
+    return best;
+}
+
+// Quanto o porão vale no balcão `id` agora (com o bônus da espécie favorita da vila).
+static uint64_t hold_value(const player_t *p, int id) {
+    const market_t *m = market_get(id);
+    uint8_t fav = id > 0 ? g.villages[id - 1].fav : FISH_NONE;
+    uint64_t total = 0;
+    for (int sp = 0; sp < FISH_COUNT; sp++) {
+        uint32_t price = price_cents(m, sp);
+        if (sp == fav) price = price * (100 + VILLAGE_BONUS_PCT) / 100;
+        total += (uint64_t)price * prof(p)->hold[sp];
+    }
+    return total;
+}
+
+// Onde vender. "Vila": o balcão (até NPC_SHOP_RANGE) que paga mais pelo porão,
+// mesmo longe. As outras: o balcão mais perto.
+static int npc_pick_shop(const player_t *p, const npc_t *n) {
+    if (n->brain.current != NPC_VILLAGE) return market_near(p);
+    int best = 0;
+    uint64_t best_v = hold_value(p, 0);
+    for (int id = 1; id < market_count(); id++) {
+        int x, y;
+        market_pos(id, &x, &y);
+        if (cheb(x - p->x, y - p->y) > NPC_SHOP_RANGE) continue;
+        uint64_t v = hold_value(p, id);
+        if (v > best_v) best_v = v, best = id;
+    }
+    return best;
+}
+
+// Calcula o caminho até (tx, ty). Muito longe para uma busca só, vai por
+// pernas: um ponto de água a NPC_LEG células na direção do destino, e de lá
+// calcula de novo. Sem caminho (0), o npc_follow vai em linha reta.
+#define NPC_LEG 250
+static int npc_plan(player_t *p, npc_t *n, int tx, int ty) {
+    n->still = 0;
+    int d = cheb(tx - p->x, ty - p->y);
+    if (d > NPC_LEG) {
+        int lx = p->x + (int)((int64_t)(tx - p->x) * NPC_LEG / d), ly = p->y + (int)((int64_t)(ty - p->y) * NPC_LEG / d);
+        if (tile_is_water(tile(lx, ly)) || water_in_ring(lx, ly, 0, 16, &lx, &ly)) tx = lx, ty = ly;
+    }
+    if (path_find(&n->path, p->x, p->y, tx, ty)) return 1;
+    n->path.len = 0;
+    return 0;
+}
+
+static int npc_go(player_t *p, npc_t *n, uint8_t phase, int tx, int ty) {
+    n->phase = phase;
+    n->replans = 0;
+    return npc_plan(p, n, tx, ty);
+}
+
+// O balcão de casa (0 = porto, 1 + v = vila v). -1 se a vila de casa saiu da
+// lista de vilas descobertas (a lista recomeça quando enche) e ainda não voltou.
+static int npc_home_shop(const npc_t *n) {
+    for (int id = 0; id < market_count(); id++) {
+        int x, y;
+        market_pos(id, &x, &y);
+        if (x == n->home_x && y == n->home_y) return id;
+    }
+    return -1;
+}
+
+// Volta para vender. Se não tem caminho até o balcão escolhido, tenta o de
+// casa e, por último, o porto.
+static void npc_go_sell(player_t *p, npc_t *n) {
+    n->shop = npc_pick_shop(p, n);
+    int x, y;
+    market_pos(n->shop, &x, &y);
+    if (npc_go(p, n, NPC_RETURNING, x, y)) return;
+    int home = npc_home_shop(n);
+    if (home > 0 && home != n->shop) {
+        n->shop = home;
+        if (npc_go(p, n, NPC_RETURNING, n->home_x, n->home_y)) return;
+    }
+    if (n->shop == 0) return;
+    n->shop = 0;
+    npc_go(p, n, NPC_RETURNING, DOCK_X, DOCK_Y);
+}
+
+// Aceitou uma entrega do quadro: volta já, para o balcão do favor.
+static void npc_deliver(int slot, int shop, int x, int y) {
+    npc_t *n = npc_of(slot);
+    n->shop = shop;
+    npc_go(&g.players[slot], n, NPC_RETURNING, x, y);
+}
+
+// (x, y) já está em (tx, ty) ou chega lá num passo, sem cortar quina de ilha?
+// "Colado" sozinho não basta: do lado de uma pedra, a célula de depois dela
+// está colada, mas o caminho dá a volta.
+static int one_step(int x, int y, int tx, int ty) {
+    int dx = tx - x, dy = ty - y;
+    if (cheb(dx, dy) > 1) return 0;
+    if (dx && dy) return tile_is_sailable(tile(tx, y)) && tile_is_sailable(tile(x, ty));
+    return 1;
+}
+
+// Anda pelo caminho até (tx, ty). Devolve 1 quando chegou (a 1 célula).
+static int npc_follow(player_t *p, npc_t *n, int tx, int ty) {
+    if (cheb(p->x - tx, p->y - ty) <= 1) return 1;
+    path_t *pa = &n->path;
+    int ax = tx, ay = ty; // para onde apontar
+    int lost = n->still > NPC_STUCK;
+    if (pa->len) {
+        // Avança até a célula mais adiante (das 8 próximas) que o barco já
+        // alcançou: está nela ou a um passo livre dela. O leme não deixa
+        // acertar a célula em cheio, e exigir isso faz o barco rodar em volta.
+        // Andou no caminho: as tentativas de recalcular zeram.
+        for (int i = pa->next; i < pa->len && i < pa->next + 8; i++)
+            if (one_step(p->x, p->y, pa->x[i], pa->y[i])) pa->next = i + 1, n->replans = 0;
+        if (pa->next >= pa->len) { // fim de uma perna (destino longe): calcula a próxima
+            npc_plan(p, n, tx, ty);
+            return 0;
+        }
+        // Mira a próxima célula do caminho: é vizinha e a busca já garantiu
+        // que dá para ir até ela sem cortar quina.
+        ax = pa->x[pa->next], ay = pa->y[pa->next];
+        if (cheb(ax - p->x, ay - p->y) > NPC_OFF_PATH) lost = 1;
+    }
+    if (lost && n->replans < NPC_MAX_REPLANS) {
+        n->replans++;
+        npc_plan(p, n, tx, ty);
+    } else if (lost) {
+        // Recalculou demais sem sair do lugar: um rumo qualquer por uns
+        // instantes e depois tenta de novo do zero.
+        n->still = 0, n->replans = 0;
+        p->dx = (int8_t)((int)rnd_below(3) - 1), p->dy = (int8_t)((int)rnd_below(3) - 1);
+        return 0;
+    }
+    p->dx = (int8_t)sign(ax - p->x);
+    p->dy = (int8_t)sign(ay - p->y);
+    return 0;
+}
+
+// Pesca andando em volta do centro da área (a pesca passiva só acontece com o
+// barco andando). Muda de rumo de tempos em tempos ou quando bate.
+static void npc_wander(player_t *p, npc_t *n) {
+    if (g.tick < n->next_turn && n->still < 5) return;
+    n->next_turn = g.tick + 2 * TICK_HZ + rnd_below(4 * TICK_HZ);
+    n->still = 0;
+    if (cheb(p->x - n->area_x, p->y - n->area_y) > NPC_AREA_R) {
+        p->dx = (int8_t)sign(n->area_x - p->x), p->dy = (int8_t)sign(n->area_y - p->y);
+        return;
+    }
+    for (int tries = 0; tries < 8; tries++) {
+        int d = (int)rnd_below(8);
+        if (!tile_is_water(tile(p->x + 3 * DIR_X[d], p->y + 3 * DIR_Y[d]))) continue;
+        p->dx = DIR_X[d], p->dy = DIR_Y[d];
+        return;
+    }
+}
+
+// Começo de viagem: o cérebro escolhe a estratégia e as regras escolhem o destino.
+static void npc_start_trip(int slot) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    int strategy = brain_choose(&n->brain);
+    n->trip_start = g.tick;
+    n->money_start = prof(p)->money;
+    n->school = -1;
+    // Conta para todo mundo a estratégia nova (o cliente mostra perto do barco).
+    writer_t w = writer(out, sizeof out);
+    write_player_info(&w, slot);
+    send_all(&w);
+    // Centro de onde sorteia as áreas: o porto (ele é uma baía, o cais fica na
+    // beira) ou o cais da vila.
+    int cx0 = n->villager ? n->home_x : PORT_X, cy0 = n->villager ? n->home_y : PORT_Y;
+    int x = p->x, y = p->y, ok = 0;
+    if (strategy == NPC_SCHOOL) {
+        n->school = npc_nearest_school(p);
+        if (n->school >= 0) x = g.schools[n->school].x, y = g.schools[n->school].y, ok = 1;
+    } else if (strategy == NPC_FULL_STOCK || strategy == NPC_VILLAGE) {
+        // Das 12 áreas sorteadas longe de casa, a de mais peixe.
+        int best = -1;
+        for (int i = 0; i < 12; i++) {
+            int cx, cy;
+            if (!water_in_ring(cx0, cy0, NPC_FAR_MIN, NPC_FAR_MAX, &cx, &cy)) continue;
+            int st = stock_get(cx, cy);
+            if (st > best) best = st, x = cx, y = cy, ok = 1;
+        }
+    }
+    // "Perto de casa", ou não achou nada melhor. Área sem caminho: sorteia outra.
+    if (!ok) water_in_ring(cx0, cy0, NPC_NEAR_MIN, NPC_NEAR_MAX, &x, &y);
+    for (int tries = 0; !npc_go(p, n, NPC_GOING, x, y) && tries < 3; tries++)
+        water_in_ring(cx0, cy0, NPC_NEAR_MIN, NPC_NEAR_MAX, &x, &y);
+    n->area_x = x, n->area_y = y;
+}
+
+// Fim de viagem (vendeu, ou morreu): o cérebro recebe quanto rendeu por minuto.
+static void npc_end_trip(int slot) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    uint32_t ticks = g.tick - n->trip_start;
+    if (ticks < TICK_HZ) ticks = TICK_HZ;
+    int64_t gain = (int64_t)prof(p)->money - n->money_start; // já com o conserto descontado
+    brain_reward(&n->brain, (int32_t)(gain * 60 * TICK_HZ / ticks)); // centavos por minuto
+    npc_start_trip(slot);
+}
+
+// Põe o barco na água em volta do cais de casa (o porto usa o find_spawn de sempre).
+static void npc_place_home(player_t *p, const npc_t *n) {
+    if (!n->villager) {
+        find_spawn(p);
+        return;
+    }
+    int x = n->home_x, y = n->home_y;
+    water_in_ring(n->home_x, n->home_y, 2, 6, &x, &y);
+    p->x = x, p->y = y;
+}
+
+static void pirate_died(int slot, int killer);
+
+// Afundou: o jogo já pôs o barco no porto; quem mora numa vila volta para ela.
+// O pirata não volta: sai do mar (ver pirate_died).
+static void npc_died(int slot, int killer) {
+    if (is_pirate(slot)) {
+        pirate_died(slot, killer);
+        return;
+    }
+    g.npc_deaths++;
+    if (npc_of(slot)->villager) npc_place_home(&g.players[slot], npc_of(slot));
+    npc_end_trip(slot);
+}
+
+// Hora de voltar? Porão cheio, pescou demais, barco machucado (e com dinheiro
+// para o conserto) ou um bicho caçando.
+static int npc_should_return(int slot, const npc_t *n) {
+    const player_t *p = &g.players[slot];
+    if (hold_count(p) * 100 >= p->capacity * NPC_FULL_PCT) return 1;
+    if (n->phase == NPC_FISHING && g.tick - n->fish_start > NPC_FISH_TIME) return 1;
+    // Machucado só volta se der para pagar o conserto. Sem dinheiro, voltar não
+    // adianta (vende nada, não conserta e sai de novo): pesca devagar até encher.
+    int missing = hp_max(p) - hp(p);
+    if (hp(p) * 100 < hp_max(p) * NPC_HURT_PCT && prof(p)->money >= (uint32_t)missing * REPAIR_CENTS_PER_HP) return 1;
+    for (int i = 0; i < MAX_PREDATORS; i++) { // caçado (boto seguindo não é caça)
+        const predator_t *pd = &g.predators[i];
+        if (pd->alive && pd->target == slot && pd->kind != PRED_BOTO && pd->kind != PRED_JELLY && pd->mode != PMODE_FLEE) return 1;
+    }
+    for (int i = HUMAN_SLOTS; i < MAX_PLAYERS; i++) // caçado por um pirata
+        if (is_pirate(i) && npc_of(i)->prey == slot) return 1;
+    return g.boss.kind && g.boss.target == slot;
+}
+
+// Seguindo um cardume: dentro dele, para (a pesca do cardume não precisa
+// andar); fora, vai até ele. Devolve 0 se o cardume sumiu.
+static int npc_school(player_t *p, npc_t *n) {
+    if (n->school < 0 || !g.schools[n->school].alive) return 0;
+    const school_t *s = &g.schools[n->school];
+    int dx = s->x - p->x, dy = s->y - p->y;
+    if (dist2(dx, dy) < (int64_t)s->r * s->r) p->dx = p->dy = 0;
+    else p->dx = (int8_t)sign(dx), p->dy = (int8_t)sign(dy);
+    return 1;
+}
+
+// Reboque: o NPC encalhou num canto que as regras não resolvem (acontece, o
+// leme tem inércia e algumas costas são enroscadas). Vai para o cais de casa
+// com o porão como está e paga o reboque, que entra na recompensa como
+// prejuízo: a estratégia que o levou para lá fica com a média mais baixa.
+static void npc_tow(int slot) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    profile_t *pr = prof(p);
+    pr->money = pr->money > NPC_TOW_CENTS ? pr->money - NPC_TOW_CENTS : 0;
+    p->vel = 0, p->speed_q = 0;
+    p->x = n->home_x, p->y = n->home_y; // deixa no cais: no próximo tick ele vende e a viagem acaba
+    g.npc_tows++;
+    n->path.len = 0;
+    int home = npc_home_shop(n);
+    if (home < 0) { // a vila de casa não está na lista agora: fica com o porão e sai de novo
+        npc_end_trip(slot);
+        return;
+    }
+    n->phase = NPC_RETURNING, n->shop = home;
+}
+
+// Água-viva a até 2 células: o NPC vira para o lado contrário. Depois o
+// caminho se ajeita sozinho (npc_follow recalcula quando precisa).
+static void npc_dodge_jelly(player_t *p) {
+    int sx = 0, sy = 0, any = 0;
+    for (int i = 0; i < MAX_PREDATORS; i++) {
+        const predator_t *pd = &g.predators[i];
+        if (!pd->alive || pd->kind != PRED_JELLY || cheb(pd->x - p->x, pd->y - p->y) > 2) continue;
+        sx += (p->x > pd->x) - (p->x < pd->x), sy += (p->y > pd->y) - (p->y < pd->y), any = 1;
+    }
+    if (!any) return;
+    int dx = (sx > 0) - (sx < 0), dy = (sy > 0) - (sy < 0);
+    if (!dx && !dy) dx = -p->dx, dy = -p->dy; // bem no meio delas: volta por onde veio
+    if (tile_is_sailable(tile(p->x + dx, p->y + dy))) p->dx = (int8_t)dx, p->dy = (int8_t)dy;
+}
+
+static void npc_think_trip(int slot);
+static void pirate_think(int slot);
+
+static void npc_think(int slot) {
+    if (is_pirate(slot)) {
+        pirate_think(slot);
+        return;
+    }
+    npc_think_trip(slot);
+    if (g.players[slot].state == SLOT_PLAYING) npc_dodge_jelly(&g.players[slot]);
+}
+
+static void npc_think_trip(int slot) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    if (g.tick - n->trip_start > NPC_TRIP_TIME && g.tick % TICK_HZ == 0 && n->phase == NPC_RETURNING) {
+        npc_tow(slot);
+        return;
+    }
+    if (p->x == n->last_x && p->y == n->last_y) {
+        if (n->still < 255) n->still++;
+    } else {
+        n->still = 0, n->last_x = p->x, n->last_y = p->y;
+    }
+    // Chegou num balcão voltando para vender: vende tudo, conserta e começa outra viagem.
+    if (n->phase == NPC_RETURNING && at_shop(p)) {
+        favor_try_deliver(slot); // se aceitou uma entrega deste balcão, entrega antes de vender o resto
+        sell(slot, FISH_NONE);
+        repair(slot);
+        g.npc_trips++;
+        npc_end_trip(slot);
+        return;
+    }
+    if (n->phase != NPC_RETURNING && npc_should_return(slot, n)) {
+        npc_go_sell(p, n);
+        return;
+    }
+    switch (n->phase) {
+    case NPC_GOING: {
+        int arrived;
+        if (n->brain.current == NPC_SCHOOL && n->school >= 0) {
+            if (!g.schools[n->school].alive) n->school = npc_nearest_school(p);
+            if (n->school < 0) { // sem cardume: pesca onde está
+                n->area_x = p->x, n->area_y = p->y;
+                arrived = 1;
+            } else {
+                const school_t *s = &g.schools[n->school];
+                arrived = cheb(s->x - p->x, s->y - p->y) <= s->r + 2 || npc_follow(p, n, s->x, s->y);
+            }
+        } else {
+            arrived = npc_follow(p, n, n->area_x, n->area_y);
+        }
+        if (!arrived && g.tick - n->trip_start > NPC_GOING_TIME) { // não chega nunca: pesca aqui
+            n->area_x = p->x, n->area_y = p->y, n->school = -1;
+            arrived = 1;
+        }
+        if (arrived) n->phase = NPC_FISHING, n->fish_start = g.tick;
+        break;
+    }
+    case NPC_FISHING:
+        if (n->brain.current == NPC_SCHOOL && !npc_school(p, n)) {
+            // O cardume foi embora: o próximo, se estiver perto; senão pesca andando ali.
+            int next = npc_nearest_school(p);
+            if (next >= 0 && cheb(g.schools[next].x - p->x, g.schools[next].y - p->y) <= 60) {
+                n->school = next;
+                npc_go(p, n, NPC_GOING, g.schools[next].x, g.schools[next].y);
+            } else {
+                n->school = -1;
+                n->area_x = p->x, n->area_y = p->y;
+            }
+        }
+        if (n->school < 0) npc_wander(p, n);
+        break;
+    case NPC_RETURNING: {
+        if (n->shop >= market_count()) { // a lista de vilas recomeçou: escolhe de novo
+            npc_go_sell(p, n);
+            break;
+        }
+        int x, y;
+        market_pos(n->shop, &x, &y);
+        npc_follow(p, n, x, y);
+        break;
+    }
+    }
+}
+
+// Põe um NPC novo no mar, morando no cais (home_x, home_y). Devolve o slot,
+// ou -1 se não tem slot livre. Começa do zero: perfil novo e cérebro sem
+// nenhuma média (cada slot com um sorteio diferente).
+static int npc_spawn(int home_x, int home_y, int villager) {
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        player_t *p = &g.players[slot];
+        if (p->state != SLOT_FREE) continue;
+        int i = slot - HUMAN_SLOTS;
+        profile_t *pr = &g.npc_profiles[i];
+        *pr = (profile_t){.used = 1};
+        memcpy(pr->name, NPC_NAMES[i], strlen(NPC_NAMES[i]) + 1); // todos cabem em NAME_MAX_LEN
+        item_t rod; // a mesma vara comum de quem começa
+        do rod = item_new(ITEM_VARA, rnd());
+        while (item_info(rod).rarity != RARITY_COMMON);
+        pr->bag[0] = rod;
+        pr->equipped[EQUIP_TOOL] = 1;
+        *p = (player_t){.state = SLOT_PLAYING, .ai = 1, .profile = i, .color = (uint8_t)rnd_below(6)};
+        update_stats(p);
+        npc_t *n = npc_of(slot);
+        *n = (npc_t){.school = -1, .home_x = home_x, .home_y = home_y, .villager = (uint8_t)villager};
+        npc_place_home(p, n);
+        brain_init(&n->brain, NPC_STRATEGIES, g.seed ^ (uint32_t)(slot * 0x9E3779B9u) ^ g.tick);
+        npc_start_trip(slot); // já apresenta o NPC para quem está jogando
+        return slot;
+    }
+    return -1;
+}
+
+// O NPC sai do jogo (o porão e o dinheiro vão junto). O slot fica livre para
+// outro NPC, que chega com um S_PLAYER novo.
+static void npc_remove(int slot) {
+    g.boss.dmg[slot] = 0;
+    g.ghost_dmg[slot] = 0;
+    g.players[slot].state = SLOT_FREE;
+    g.npc_left++;
+}
+
+// Quantos slots de NPC estão livres agora.
+static int free_npc_slots(void) {
+    int n = 0;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) n += g.players[slot].state == SLOT_FREE;
+    return n;
+}
+
+// Tem alguém (gente) a até `r` células de (x, y)?
+static int human_within(int x, int y, int r) {
+    for (int i = 0; i < HUMAN_SLOTS; i++) {
+        const player_t *h = &g.players[i];
+        if (is_human(h) && cheb(h->x - x, h->y - y) <= r) return 1;
+    }
+    return 0;
+}
+
+// Uma vez por segundo: NPCs de vila vão embora quando não tem ninguém por
+// perto, e cada vila perto de alguém ganha um morador por segundo até ter
+// g.npc_per_village. Assim os slots ficam onde tem gente para ver.
+static void npc_villages(void) {
+    if (g.npc_per_village <= 0) return;
+    int count[MAX_VILLAGES] = {0};
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        const player_t *p = &g.players[slot];
+        const npc_t *n = npc_of(slot);
+        if (p->state != SLOT_PLAYING || !n->villager) continue;
+        if (!human_within(n->home_x, n->home_y, NPC_VILLAGE_LEAVE) && !human_within(p->x, p->y, NPC_VILLAGE_LEAVE)) {
+            npc_remove(slot);
+            continue;
+        }
+        int v = npc_home_shop(n) - 1;
+        if (v >= 0) count[v]++;
+    }
+    for (int v = 0; v < g.village_count; v++) {
+        const village_t *vi = &g.villages[v];
+        if (count[v] >= g.npc_per_village || !human_within(vi->x, vi->y, NPC_VILLAGE_LIVE)) continue;
+        if (free_npc_slots() <= NPC_PIRATE_SLOTS) return; // os últimos slots ficam para os piratas
+        if (npc_spawn(vi->x, vi->y, 1) < 0) return; // sem slot livre
+    }
+}
+
+int game_add_npcs(int count) {
+    int added = 0;
+    while (added < count && npc_spawn(DOCK_X, DOCK_Y, 0) >= 0) added++;
+    return added;
+}
+
+void game_village_npcs(int n) { g.npc_per_village = clamp_int(n, 0, NPC_MAX); }
+
+void game_adaptive_market(int on) { g.fixed_demand = !on; }
+
+// --- piratas -------------------------------------------------------------------
+//
+// O pirata é um barco de verdade, igual ao pescador NPC (player_t com ai = 1,
+// num slot de NPC): anda com o mesmo leme, toma tiro, mordida e bate na costa.
+// Não pesca nem vende. Tem um canhão e caça barcos (gente ou pescador NPC).
+//
+// Uma caçada = escolher a presa, ir atrás, atirar e, se afundar a presa,
+// pegar a bag dela. Duas camadas, como no NPC:
+//   - o cérebro (brain.c) escolhe COMO escolher a presa: a mais rica, a mais
+//     fraca ou a mais sozinha. No fim da caçada recebe o lucro: o que entrou
+//     no porão menos o conserto da avaria que levou (e menos um tanto, se o
+//     pirata afundou). Um cérebro só para todos os piratas, que fica entre
+//     um pirata e outro: a irmandade aprende junto.
+//   - as regras abaixo EXECUTAM a caçada. Essas não aprendem.
+// Ferido, o pirata foge e some no horizonte. Afundado, larga a bag (o porão,
+// com o saque) e o porto paga a recompensa para quem afundou.
+
+#define PIRATE_MAX NPC_PIRATE_SLOTS       // piratas no mar ao mesmo tempo (4)
+#define PIRATE_FIRST (5 * 60 * TICK_HZ)   // o primeiro só depois de 5 min de servidor
+#define PIRATE_RESPAWN (2 * 60 * TICK_HZ) // depois, no máximo um novo a cada 2 min
+#define PIRATE_MIN_PORT 120               // só aparece para quem está a 120 células ou mais do porto
+#define PIRATE_NEAR 200                   // e que não tem outro pirata a até 200 células
+#define PIRATE_SPAWN_MIN 60               // nasce entre 60 e 100 células desse barco (fora da tela)
+#define PIRATE_SPAWN_MAX 100
+#define PIRATE_SENSE 40                   // de quantas células vê uma presa
+#define PIRATE_KEEP 8                     // chega até 8 células e fica rodeando, atirando (o canhão alcança 18)
+#define PIRATE_HUNT_TIME (2 * 60 * TICK_HZ) // 2 min sem afundar: desiste
+#define PIRATE_LOOT_TIME (30 * TICK_HZ)     // 30 s para pegar a bag
+#define PIRATE_FLEE_PCT 30                // com menos de 30% da vida, foge
+#define PIRATE_LEAVE 120                  // fugindo, some quando não tem gente a até 120 células
+#define PIRATE_GONE 500                   // ninguém a até 500: vai embora
+#define PIRATE_BOUNTY_CENTS 8000          // $80 para quem afundar um
+#define PIRATE_DEATH_COST 20000           // afundar "custa" $200 na recompensa da caçada
+#define PIRATE_CARGO_MIN 5                // peixes de saque no porão quando nasce
+#define PIRATE_CARGO_MAX 20
+
+// Fases da caçada (no npc_t.phase do pirata).
+enum { PIRATE_PROWL = 0, PIRATE_HUNT, PIRATE_LOOT, PIRATE_FLEE };
+
+static const char *PIRATE_NAMES[] = {
+    "Barba Ruiva", "Ze Caolho", "Dona Bala", "Cap. Ferrugem",
+    "Maria Polvora", "Tonho Gancho", "Perna de Pau", "Sete Facas",
+};
+#define PIRATE_NAME_COUNT (int)(sizeof PIRATE_NAMES / sizeof PIRATE_NAMES[0])
+
+static int is_pirate(int slot) {
+    return slot >= HUMAN_SLOTS && slot < MAX_PLAYERS && g.players[slot].state == SLOT_PLAYING && g.players[slot].ai &&
+           npc_of(slot)->pirate;
+}
+
+// Quanto o porão vale no porto, para o lucro da caçada.
+static uint64_t pirate_loot(const player_t *p) { return hold_value(p, 0); }
+
+// A nota da presa `t` para o jeito `arm` (maior = melhor presa).
+static int64_t pirate_score(int arm, int t) {
+    const player_t *q = &g.players[t];
+    if (arm == PIRATE_RICH) return (int64_t)prof(q)->money + (int64_t)pirate_loot(q);
+    if (arm == PIRATE_WEAK) return -hp(q);
+    // Sozinho: a distância até o outro barco mais perto dele (sem contar piratas).
+    int near = 999;
+    for (int o = 0; o < MAX_PLAYERS; o++) {
+        const player_t *r = &g.players[o];
+        if (o == t || r->state != SLOT_PLAYING || is_pirate(o)) continue;
+        int d = cheb(r->x - q->x, r->y - q->y);
+        if (d < near) near = d;
+    }
+    return near;
+}
+
+// A presa do jeito `arm` entre os barcos a até PIRATE_SENSE (-1 = nenhuma).
+static int pirate_pick(const player_t *p, int arm) {
+    int best = -1;
+    int64_t best_score = 0;
+    for (int t = 0; t < MAX_PLAYERS; t++) {
+        const player_t *q = &g.players[t];
+        if (q == p || is_pirate(t) || !attackable(q) || cheb(q->x - p->x, q->y - p->y) > PIRATE_SENSE) continue;
+        int64_t s = pirate_score(arm, t);
+        if (best < 0 || s > best_score) best = t, best_score = s;
+    }
+    return best;
+}
+
+// Tem presa à vista? (qualquer jeito serve para saber se tem)
+static int pirate_sees_prey(const player_t *p) { return pirate_pick(p, PIRATE_WEAK) >= 0; }
+
+static void pirate_start_hunt(int slot) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    n->arm = (uint8_t)brain_choose(&g.pirate_brain);
+    n->prey = (int8_t)pirate_pick(p, n->arm);
+    n->phase = PIRATE_HUNT;
+    n->hunt_start = g.tick;
+    n->loot_start = pirate_loot(p);
+    n->dmg_start = prof(p)->damage;
+    n->path.len = 0;
+    // Conta para todo mundo como ele escolheu (o cliente mostra perto do barco).
+    writer_t w = writer(out, sizeof out);
+    write_player_info(&w, slot);
+    send_all(&w);
+}
+
+// Fim da caçada: o cérebro recebe o lucro (mais `extra`, que é negativo
+// quando o pirata afundou) e o pirata volta a rondar ali.
+static void pirate_end_hunt(int slot, int64_t extra) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    if (n->phase != PIRATE_HUNT && n->phase != PIRATE_LOOT) return;
+    int64_t gain = (int64_t)pirate_loot(p) - (int64_t)n->loot_start;
+    int64_t dmg = (int64_t)prof(p)->damage - n->dmg_start;
+    int64_t reward = gain - (dmg > 0 ? dmg : 0) * REPAIR_CENTS_PER_HP + extra;
+    if (reward > INT32_MAX) reward = INT32_MAX;
+    if (reward < -INT32_MAX) reward = -INT32_MAX;
+    // O cérebro é um só: diz para ele qual braço esta caçada usou antes de dar a recompensa
+    // (outro pirata pode ter escolhido outro braço no meio tempo).
+    g.pirate_brain.current = n->arm;
+    brain_reward(&g.pirate_brain, (int32_t)reward);
+    g.pirate_hunts++;
+    n->phase = PIRATE_PROWL, n->prey = -1, n->path.len = 0;
+    n->area_x = p->x, n->area_y = p->y;
+}
+
+// O pirata afundou a presa em (x, y): vai pegar a bag.
+static void pirate_sank(int pirate, int x, int y) {
+    npc_t *n = npc_of(pirate);
+    g.pirate_kills++;
+    if (n->phase != PIRATE_HUNT) return; // afundou alguém de passagem: segue o que estava fazendo
+    n->phase = PIRATE_LOOT, n->prey = -1, n->path.len = 0;
+    n->bag_x = x, n->bag_y = y, n->fish_start = g.tick;
+}
+
+// Passou por cima de uma bag de peixe (de quem for): leva o que couber no porão.
+static void pirate_pick_up(int slot) {
+    player_t *p = &g.players[slot];
+    profile_t *pr = prof(p);
+    int changed = 0;
+    for (int i = 0; i < MAX_DROPS; i++) {
+        drop_t *d = &g.drops[i];
+        if (!d->alive || d->loot.kind != LOOT_BAG || iabs(d->x - p->x) > 1 || iabs(d->y - p->y) > 1) continue;
+        int left = 0;
+        for (int f = 0; f < FISH_COUNT; f++) {
+            int room = p->capacity - hold_count(p);
+            int take = d->loot.fish[f] < room ? d->loot.fish[f] : room;
+            pr->hold[f] = (uint16_t)(pr->hold[f] + take);
+            d->loot.fish[f] = (uint16_t)(d->loot.fish[f] - take);
+            left += d->loot.fish[f];
+        }
+        if (!left) d->alive = 0, changed = 1; // o que não coube fica boiando
+    }
+    if (changed) send_marks(-1);
+}
+
+// Ainda tem bag de peixe a até 2 células de (x, y)?
+static int bag_near(int x, int y) {
+    for (int i = 0; i < MAX_DROPS; i++) {
+        const drop_t *d = &g.drops[i];
+        if (d->alive && d->loot.kind == LOOT_BAG && iabs(d->x - x) <= 2 && iabs(d->y - y) <= 2) return 1;
+    }
+    return 0;
+}
+
+// Vai até (tx, ty) pelo caminho. Se o alvo andou muito desde que o caminho foi
+// calculado, joga o caminho fora (npc_follow vai reto e recalcula se travar).
+static void pirate_go(player_t *p, npc_t *n, int tx, int ty) {
+    path_t *pa = &n->path;
+    if (pa->len && cheb(pa->x[pa->len - 1] - tx, pa->y[pa->len - 1] - ty) > 8) pa->len = 0;
+    npc_follow(p, n, tx, ty);
+}
+
+static void pirate_think(int slot) {
+    player_t *p = &g.players[slot];
+    npc_t *n = npc_of(slot);
+    if (p->x == n->last_x && p->y == n->last_y) {
+        if (n->still < 255) n->still++;
+    } else {
+        n->still = 0, n->last_x = p->x, n->last_y = p->y;
+    }
+    // Ferido: larga a caçada e foge (do barco de gente mais perto).
+    if (n->phase != PIRATE_FLEE && hp(p) * 100 < hp_max(p) * PIRATE_FLEE_PCT) {
+        pirate_end_hunt(slot, 0);
+        n->phase = PIRATE_FLEE;
+    }
+    switch (n->phase) {
+    case PIRATE_FLEE: {
+        int best = -1, best_d = 0;
+        for (int t = 0; t < MAX_PLAYERS; t++) {
+            const player_t *q = &g.players[t];
+            int d = cheb(q->x - p->x, q->y - p->y);
+            if (q->state == SLOT_PLAYING && !is_pirate(t) && (best < 0 || d < best_d)) best = t, best_d = d;
+        }
+        if (best < 0) { p->dx = p->dy = 0; break; }
+        const player_t *q = &g.players[best];
+        int dx = -sign(q->x - p->x), dy = -sign(q->y - p->y);
+        if (!dx && !dy) dx = 1;
+        // Bateu na costa: tenta de lado.
+        if (n->still > 5) { int t = dx; dx = -dy, dy = t; }
+        p->dx = (int8_t)dx, p->dy = (int8_t)dy;
+        break;
+    }
+    case PIRATE_PROWL:
+        if (g.tick % TICK_HZ == 0 && pirate_sees_prey(p)) {
+            pirate_start_hunt(slot);
+            break;
+        }
+        npc_wander(p, n);
+        break;
+    case PIRATE_HUNT: {
+        const player_t *q = n->prey >= 0 ? &g.players[n->prey] : 0;
+        if (!q || !attackable(q) || far_from(q->x, q->y, p->x, p->y, PIRATE_SENSE * 2) ||
+            g.tick - n->hunt_start > PIRATE_HUNT_TIME) {
+            pirate_end_hunt(slot, 0); // a presa escapou (zona segura, longe) ou cansou
+            break;
+        }
+        int d = cheb(q->x - p->x, q->y - p->y);
+        if (d > PIRATE_KEEP) {
+            pirate_go(p, n, q->x, q->y);
+        } else {
+            // Perto: roda em volta da presa (de lado para ela), sem encostar.
+            int dx = -sign(q->y - p->y), dy = sign(q->x - p->x);
+            if (!tile_is_sailable(tile(p->x + 2 * dx, p->y + 2 * dy))) dx = -dx, dy = -dy;
+            p->dx = (int8_t)dx, p->dy = (int8_t)dy;
+        }
+        const weapon_t *wp = weapon(p);
+        if (wp && d < wp->range) fire(slot, q->x, q->y); // fire() espera a recarga
+        break;
+    }
+    case PIRATE_LOOT:
+        // Pegou tudo (ou alguém pegou antes): a bag sumiu. Ou demorou demais.
+        if (!bag_near(n->bag_x, n->bag_y) || g.tick - n->fish_start > PIRATE_LOOT_TIME) {
+            pirate_end_hunt(slot, 0);
+            break;
+        }
+        pirate_go(p, n, n->bag_x, n->bag_y);
+        break;
+    }
+}
+
+// O pirata sai do mar. O slot fica livre para outro NPC ou pirata.
+static void pirate_remove(int slot) {
+    g.boss.dmg[slot] = 0;
+    g.ghost_dmg[slot] = 0;
+    g.players[slot].state = SLOT_FREE;
+}
+
+// Afundou (die() já largou a bag com o porão dele): a caçada conta como
+// prejuízo, quem afundou leva a recompensa e o pirata sai do mar.
+static void pirate_died(int slot, int killer) {
+    pirate_end_hunt(slot, -PIRATE_DEATH_COST);
+    g.pirates_sunk++;
+    if (killer >= 0 && killer < MAX_PLAYERS && g.players[killer].state == SLOT_PLAYING && !is_pirate(killer)) {
+        prof(&g.players[killer])->money += PIRATE_BOUNTY_CENTS;
+        send_event(killer, EV_PIRATE_SUNK, (uint8_t)slot, 0, PIRATE_BOUNTY_CENTS);
+        send_rank(-1);
+    }
+    pirate_remove(slot);
+}
+
+// Um pirata novo em (x, y), com canhão e o porão com um pouco de saque.
+// Devolve o slot, ou -1 se não tem slot livre.
+static int pirate_spawn(int x, int y) {
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        player_t *p = &g.players[slot];
+        if (p->state != SLOT_FREE) continue;
+        int i = slot - HUMAN_SLOTS;
+        profile_t *pr = &g.npc_profiles[i];
+        *pr = (profile_t){.used = 1};
+        const char *name = PIRATE_NAMES[g.pirate_names++ % PIRATE_NAME_COUNT];
+        memcpy(pr->name, name, strlen(name) + 1); // todos cabem em NAME_MAX_LEN
+        item_t gun; // um canhão comum
+        do gun = item_new(ITEM_CANHAO, rnd());
+        while (item_info(gun).rarity != RARITY_COMMON);
+        pr->bag[0] = gun;
+        pr->equipped[EQUIP_WEAPON] = 1;
+        // Barco um nível acima do de fábrica (passo 12): a vela 1 deixa ele um
+        // pouco mais rápido que quem começa (6 contra 5), e o casco 1 dá 125 de
+        // vida. Sem isso o pirata não alcançava ninguém e os tubarões afundavam
+        // quase todos.
+        pr->boat[PART_SAIL] = 1, pr->boat[PART_HULL] = 1, pr->boat[PART_RUDDER] = 1;
+        *p = (player_t){.state = SLOT_PLAYING, .ai = 1, .profile = i, .x = x, .y = y};
+        update_stats(p);
+        int cargo = PIRATE_CARGO_MIN + (int)rnd_below(PIRATE_CARGO_MAX - PIRATE_CARGO_MIN + 1);
+        for (int k = 0; k < cargo && hold_count(p) < p->capacity; k++) pr->hold[rnd_below(FISH_COUNT)]++;
+        npc_t *n = npc_of(slot);
+        *n = (npc_t){.pirate = 1, .prey = -1, .school = -1, .area_x = x, .area_y = y, .home_x = x, .home_y = y};
+        writer_t w = writer(out, sizeof out);
+        write_player_info(&w, slot);
+        send_all(&w);
+        return slot;
+    }
+    return -1;
+}
+
+// Uma vez por segundo: piratas longe de todo mundo (ou fugindo e já fora de
+// vista) vão embora, e de tempos em tempos nasce um perto de quem está longe
+// do porto e sem pirata por perto.
+static void pirates_update(void) {
+    int count = 0;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        if (!is_pirate(slot)) continue;
+        const player_t *p = &g.players[slot];
+        int leave = npc_of(slot)->phase == PIRATE_FLEE ? PIRATE_LEAVE : PIRATE_GONE;
+        if (!human_within(p->x, p->y, leave)) {
+            pirate_end_hunt(slot, 0);
+            pirate_remove(slot);
+            continue;
+        }
+        count++;
+    }
+    if (g.tick < g.next_pirate || count >= PIRATE_MAX) return;
+    for (int h = 0; h < HUMAN_SLOTS; h++) {
+        const player_t *who = &g.players[h];
+        if (!is_human(who) || !far_from(who->x, who->y, PORT_X, PORT_Y, PIRATE_MIN_PORT) || in_safe_zone(who->x, who->y)) continue;
+        int near = 0;
+        for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS && !near; slot++)
+            near = is_pirate(slot) && cheb(g.players[slot].x - who->x, g.players[slot].y - who->y) <= PIRATE_NEAR;
+        if (near) continue;
+        for (int tries = 0; tries < 10; tries++) {
+            int x, y;
+            if (!water_in_ring(who->x, who->y, PIRATE_SPAWN_MIN, PIRATE_SPAWN_MAX, &x, &y)) continue;
+            tile_t t = tile(x, y);
+            if ((t != TILE_DEEP && t != TILE_WATER) || in_safe_zone(x, y)) continue;
+            if (pirate_spawn(x, y) >= 0) g.next_pirate = g.tick + PIRATE_RESPAWN;
+            return; // um por vez
+        }
+    }
+}
+
+// --- quadro de favores --------------------------------------------------------
+//
+// Um capitão pede um favor a outro e deixa a recompensa em garantia: o
+// dinheiro sai na hora de pedir e o servidor guarda (no perfil, em `escrow`,
+// para não sumir se o servidor reiniciar). Ela vai para quem cumprir, ou volta
+// para quem pediu se o prazo acabar ou se ele cancelar antes de alguém aceitar.
+//   - entrega: trazer `count` peixes de `species` até o balcão onde foi pedido;
+//   - escolta: ficar a até FAVOR_ESCORT_RANGE de quem pediu por `count` minutos;
+//   - socorro: quem está avariado no mar pede, e o ajudante para do lado dele
+//     por FAVOR_RESCUE_HOLD: o barco volta com FAVOR_RESCUE_HP_PCT da vida.
+// Reputação: +1 para quem cumpre, -1 para quem aceita e deixa o prazo
+// estourar, desiste, ou cancela um pedido que alguém já aceitou.
+
+#define FAVOR_MIN_REWARD 100                 // $1
+#define FAVOR_DELIVERY_MAX 50                // peixes numa entrega
+#define FAVOR_ESCORT_MAX_MIN 15              // minutos numa escolta
+#define FAVOR_DELIVERY_TIME (20 * 60 * TICK_HZ)
+#define FAVOR_RESCUE_TIME (10 * 60 * TICK_HZ)
+#define FAVOR_ESCORT_EXTRA (5 * 60 * TICK_HZ) // tempo para o ajudante chegar
+#define FAVOR_ESCORT_RANGE 30
+#define FAVOR_RESCUE_RANGE 2
+#define FAVOR_RESCUE_HOLD (5 * TICK_HZ)
+#define FAVOR_RESCUE_HP_PCT 50
+#define FAVOR_SEND_EVERY (2 * TICK_HZ)
+#define NPC_TAKE_FAVORS 1                    // pescadores NPC aceitam entregas que ninguém pegou
+#define NPC_FAVOR_WAIT (2 * 60 * TICK_HZ)    // depois de 2 min no quadro
+#define NPC_FAVOR_RANGE 300                  // se estiverem a até 300 células do balcão
+
+// O slot de quem está jogando com esse perfil, ou -1 (fora do jogo).
+static int slot_of_profile(int profile) {
+    for (int i = 0; i < HUMAN_SLOTS; i++)
+        if (is_human(&g.players[i]) && g.players[i].profile == profile) return i;
+    return -1;
+}
+
+// Slot do ajudante agora (gente ou NPC), ou -1 se ele não está no jogo.
+static int favor_helper_slot(const favor_t *f) {
+    if (f->helper_npc >= 0) {
+        const player_t *p = &g.players[f->helper_npc];
+        return p->state == SLOT_PLAYING && p->ai ? f->helper_npc : -1;
+    }
+    return f->helper >= 0 ? slot_of_profile(f->helper) : -1;
+}
+
+static void save_profile(int profile) { storage_save(profile, &g.profiles[profile]); }
+
+// Avisa alguém do favor, se estiver jogando (quem está fora vê o quadro quando voltar).
+static void favor_event(int profile, uint8_t ev, const favor_t *f, uint16_t as_helper) {
+    int s = slot_of_profile(profile);
+    if (s >= 0) send_event(s, ev, f->kind, as_helper, f->reward);
+}
+
+static void favor_close(favor_t *f) {
+    f->kind = 0;
+    g.favors_dirty = 1;
+}
+
+// A garantia volta para quem pediu.
+static void favor_refund(favor_t *f) {
+    profile_t *pr = &g.profiles[f->poster];
+    pr->escrow -= f->reward;
+    pr->money += f->reward;
+    save_profile(f->poster);
+}
+
+// A garantia vai para o ajudante. Gente ganha reputação; NPC só o dinheiro.
+static void favor_pay(favor_t *f, int done) {
+    profile_t *poster = &g.profiles[f->poster];
+    poster->escrow -= f->reward;
+    save_profile(f->poster);
+    if (f->helper_npc >= 0) {
+        prof(&g.players[f->helper_npc])->money += f->reward;
+        return;
+    }
+    profile_t *h = &g.profiles[f->helper];
+    h->money += f->reward;
+    if (done) h->reputation++, h->favors_done++;
+    save_profile(f->helper);
+}
+
+static void favor_done(favor_t *f) {
+    g.favors_done++;
+    if (f->helper_npc >= 0) g.favors_by_npc++;
+    favor_pay(f, 1);
+    favor_event(f->poster, EV_FAVOR_DONE, f, 0);
+    if (f->helper >= 0) favor_event(f->helper, EV_FAVOR_DONE, f, 1);
+    favor_close(f);
+    send_rank(-1);
+}
+
+static favor_t *favor_posted_by(int profile) {
+    for (int i = 0; i < FAVOR_MAX; i++)
+        if (g.favors[i].kind && g.favors[i].poster == profile) return &g.favors[i];
+    return 0;
+}
+
+static favor_t *favor_helped_by(int profile) {
+    for (int i = 0; i < FAVOR_MAX; i++)
+        if (g.favors[i].kind && g.favors[i].helper == profile) return &g.favors[i];
+    return 0;
+}
+
+static favor_t *favor_helped_by_npc(int slot) {
+    for (int i = 0; i < FAVOR_MAX; i++)
+        if (g.favors[i].kind && g.favors[i].helper_npc == slot) return &g.favors[i];
+    return 0;
+}
+
+// O balcão em (x, y), ou -1 (a vila saiu da lista de descobertas).
+static int market_at(int x, int y) {
+    for (int id = 0; id < market_count(); id++) {
+        int mx, my;
+        market_pos(id, &mx, &my);
+        if (mx == x && my == y) return id;
+    }
+    return -1;
+}
+
+static void favor_post(int slot, uint8_t kind, uint8_t a, uint8_t count, uint32_t reward) {
+    player_t *p = &g.players[slot];
+    profile_t *pr = prof(p);
+    uint8_t err = 0;
+    favor_t f = {.kind = kind, .state = FAVOR_OPEN, .poster = (int16_t)p->profile, .helper = -1, .helper_npc = -1,
+                 .reward = reward, .posted = g.tick, .x = p->x, .y = p->y};
+    if (kind == FAVOR_DELIVERY) {
+        if (!at_shop(p)) err = FAVOR_ERR_PLACE;
+        else if (a >= FISH_COUNT || count < 1 || count > FAVOR_DELIVERY_MAX) err = FAVOR_ERR_INVALID;
+        f.species = a, f.count = count;
+        f.deadline = g.tick + FAVOR_DELIVERY_TIME;
+        int mx, my;
+        market_pos(market_near(p), &mx, &my);
+        f.x = mx, f.y = my; // o balcão, não o barco
+    } else if (kind == FAVOR_ESCORT) {
+        if (!at_shop(p)) err = FAVOR_ERR_PLACE;
+        else if (a < 1 || a > FAVOR_ESCORT_MAX_MIN) err = FAVOR_ERR_INVALID;
+        f.count = a;
+        f.deadline = g.tick + (uint32_t)a * 60 * TICK_HZ + FAVOR_ESCORT_EXTRA;
+    } else if (kind == FAVOR_RESCUE) {
+        if (hp(p) > 0 || at_shop(p)) err = FAVOR_ERR_PLACE; // no cais é só consertar
+        f.deadline = g.tick + FAVOR_RESCUE_TIME;
+    } else {
+        err = FAVOR_ERR_INVALID;
+    }
+    favor_t *free_slot = 0;
+    for (int i = 0; i < FAVOR_MAX && !free_slot; i++)
+        if (!g.favors[i].kind) free_slot = &g.favors[i];
+    if (!err && favor_posted_by(p->profile)) err = FAVOR_ERR_HAS_ONE;
+    if (!err && (reward < FAVOR_MIN_REWARD || reward > pr->money)) err = FAVOR_ERR_MONEY;
+    if (!err && !free_slot) err = FAVOR_ERR_FULL;
+    if (err) { send_event(slot, EV_FAVOR_REFUSED, err, 0, 0); return; }
+    pr->money -= reward;
+    pr->escrow += reward;
+    save(p);
+    *free_slot = f;
+    g.favors_dirty = 1;
+    g.favors_posted++;
+    send_event(slot, EV_FAVOR_POSTED, kind, 0, reward);
+    send_rank(-1);
+}
+
+static void favor_take(int slot, uint8_t index) {
+    player_t *p = &g.players[slot];
+    favor_t *f = index < FAVOR_MAX ? &g.favors[index] : 0;
+    if (!f || !f->kind || f->state != FAVOR_OPEN || f->poster == p->profile || favor_helped_by(p->profile)) {
+        send_event(slot, EV_FAVOR_REFUSED, FAVOR_ERR_TAKE, 0, 0);
+        return;
+    }
+    f->state = FAVOR_TAKEN;
+    f->helper = (int16_t)p->profile;
+    f->progress = 0;
+    g.favors_dirty = 1;
+    favor_event(f->poster, EV_FAVOR_TAKEN, f, 0);
+    send_event(slot, EV_FAVOR_TAKEN, f->kind, 1, f->reward);
+}
+
+// Quem pediu cancela (antes de aceitarem: a garantia volta; depois: vai para
+// o ajudante e quem pediu perde reputação). Quem aceitou desiste: o favor
+// volta para o quadro e ele perde reputação.
+static void favor_cancel(int slot, uint8_t index) {
+    player_t *p = &g.players[slot];
+    favor_t *f = index < FAVOR_MAX ? &g.favors[index] : 0;
+    if (!f || !f->kind) return;
+    if (f->poster == p->profile) {
+        if (f->state == FAVOR_OPEN) {
+            favor_refund(f);
+        } else {
+            favor_pay(f, 0);
+            g.profiles[f->poster].reputation--;
+            save_profile(f->poster);
+            if (f->helper >= 0) favor_event(f->helper, EV_FAVOR_CANCELLED, f, 1);
+        }
+        send_event(slot, EV_FAVOR_CANCELLED, f->kind, 0, f->reward);
+        favor_close(f);
+        send_rank(-1);
+    } else if (f->helper == p->profile) {
+        prof(p)->reputation--;
+        save(p);
+        f->state = FAVOR_OPEN, f->helper = -1, f->progress = 0;
+        g.favors_dirty = 1;
+        send_event(slot, EV_FAVOR_CANCELLED, f->kind, 1, f->reward);
+        favor_event(f->poster, EV_FAVOR_CANCELLED, f, 1);
+    }
+}
+
+// O ajudante de uma entrega chegou num balcão: se é o do favor e tem os
+// peixes, entrega. Os peixes vão para o porão de quem pediu (se estiver
+// jogando e couber); o resto é vendido ali e o dinheiro vai para ele.
+static void favor_try_deliver(int slot) {
+    player_t *p = &g.players[slot];
+    favor_t *f = p->ai ? favor_helped_by_npc(slot) : favor_helped_by(p->profile);
+    if (!f || f->kind != FAVOR_DELIVERY || f->state != FAVOR_TAKEN || !at_shop(p)) return;
+    int id = market_near(p), mx, my;
+    market_pos(id, &mx, &my);
+    if (mx != f->x || my != f->y || prof(p)->hold[f->species] < f->count) return;
+    prof(p)->hold[f->species] -= f->count;
+    profile_t *poster = &g.profiles[f->poster];
+    int ps = slot_of_profile(f->poster);
+    int room = ps >= 0 ? g.players[ps].capacity - hold_count(&g.players[ps]) : 0;
+    int keep = room < 0 ? 0 : room < f->count ? room : f->count;
+    poster->hold[f->species] += (uint16_t)keep;
+    int rest = f->count - keep;
+    if (rest) {
+        poster->money += price_cents(market_get(id), f->species) * (uint32_t)rest;
+        market_sold(market_get(id), f->species, (uint32_t)rest);
+    }
+    favor_done(f);
+}
+
+// O ajudante NPC sai do quadro (largou a viagem ou foi embora): o favor volta a ficar aberto.
+static void favor_release_npc(favor_t *f) {
+    f->state = FAVOR_OPEN, f->helper_npc = -1, f->progress = 0;
+    g.favors_dirty = 1;
+}
+
+static void npc_deliver(int slot, int shop, int x, int y); // na seção dos NPCs
+
+// Entrega aberta há NPC_FAVOR_WAIT: um NPC que já tem os peixes, perto do
+// balcão e sem outro favor, aceita e vai levar.
+static void favor_npc_take(favor_t *f) {
+    int shop = market_at(f->x, f->y);
+    if (shop < 0) return;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        player_t *p = &g.players[slot];
+        if (p->state != SLOT_PLAYING || !p->ai || is_pirate(slot) || favor_helped_by_npc(slot)) continue;
+        if (prof(p)->hold[f->species] < f->count || cheb(p->x - f->x, p->y - f->y) > NPC_FAVOR_RANGE) continue;
+        f->state = FAVOR_TAKEN;
+        f->helper_npc = (int16_t)slot;
+        g.favors_dirty = 1;
+        favor_event(f->poster, EV_FAVOR_TAKEN, f, 0);
+        npc_deliver(slot, shop, f->x, f->y);
+        return;
+    }
+}
+
+// Quem pediu afundou: escolta acompanhada falha (a garantia volta).
+static void favor_poster_died(int profile) {
+    favor_t *f = favor_posted_by(profile);
+    if (!f || f->kind != FAVOR_ESCORT || f->state != FAVOR_TAKEN) return;
+    favor_refund(f);
+    favor_event(f->poster, EV_FAVOR_FAILED, f, 0);
+    if (f->helper >= 0) favor_event(f->helper, EV_FAVOR_FAILED, f, 1);
+    favor_close(f);
+}
+
+static void favor_expire(favor_t *f) {
+    g.favors_expired++;
+    favor_refund(f);
+    if (f->state == FAVOR_TAKEN && f->helper >= 0) {
+        g.profiles[f->helper].reputation--;
+        save_profile(f->helper);
+        favor_event(f->helper, EV_FAVOR_EXPIRED, f, 1);
+    }
+    favor_event(f->poster, EV_FAVOR_EXPIRED, f, 0);
+    favor_close(f);
+}
+
+// Todo tick: prazos, escolta e socorro andando, NPCs pegando entregas.
+static void update_favors(void) {
+    for (int i = 0; i < FAVOR_MAX; i++) {
+        favor_t *f = &g.favors[i];
+        if (!f->kind) continue;
+        if (g.tick >= f->deadline) { favor_expire(f); continue; }
+        int ps = slot_of_profile(f->poster);
+        if (f->kind == FAVOR_RESCUE && (ps < 0 || hp(&g.players[ps]) > 0)) {
+            // Saiu do jogo, afundou ou consertou de outro jeito: não precisa mais.
+            favor_refund(f);
+            favor_event(f->poster, EV_FAVOR_CANCELLED, f, 0);
+            if (f->helper >= 0) favor_event(f->helper, EV_FAVOR_CANCELLED, f, 1);
+            favor_close(f);
+            continue;
+        }
+        if (f->state == FAVOR_OPEN) {
+            if (NPC_TAKE_FAVORS && f->kind == FAVOR_DELIVERY && g.tick - f->posted >= NPC_FAVOR_WAIT && g.tick % TICK_HZ == 0)
+                favor_npc_take(f);
+            continue;
+        }
+        int hs = favor_helper_slot(f);
+        if (f->helper_npc >= 0 && (hs < 0 || npc_of(hs)->phase != NPC_RETURNING)) { favor_release_npc(f); continue; }
+        if (hs < 0) continue; // ajudante fora do jogo: o prazo continua correndo
+        const player_t *h = &g.players[hs];
+        if (f->kind == FAVOR_DELIVERY) {
+            favor_try_deliver(hs);
+        } else if (f->kind == FAVOR_ESCORT) {
+            if (ps < 0) continue;
+            const player_t *p = &g.players[ps];
+            if (!at_shop(p) && cheb(p->x - h->x, p->y - h->y) <= FAVOR_ESCORT_RANGE) f->progress++;
+            if (f->progress >= (uint32_t)f->count * 60 * TICK_HZ) favor_done(f);
+        } else if (f->kind == FAVOR_RESCUE) {
+            player_t *p = &g.players[ps];
+            if (cheb(p->x - h->x, p->y - h->y) <= FAVOR_RESCUE_RANGE && h->vel == 0) f->progress++;
+            else f->progress = 0;
+            if (f->progress >= FAVOR_RESCUE_HOLD) {
+                prof(p)->damage = (uint16_t)(hp_max(p) - hp_max(p) * FAVOR_RESCUE_HP_PCT / 100);
+                update_stats(p); // sai da avaria
+                save(p);
+                favor_done(f);
+            }
+        }
+    }
+}
+
+// O quadro inteiro, para um jogador (cada um recebe a própria reputação).
+static void send_favors(int slot) {
+    if (slot < 0) {
+        for (int i = 0; i < HUMAN_SLOTS; i++)
+            if (is_human(&g.players[i])) send_favors(i);
+        return;
+    }
+    writer_t w = writer(out, sizeof out);
+    put_u8(&w, S_FAVORS);
+    put_i16(&w, prof(&g.players[slot])->reputation);
+    size_t count_at = w.len;
+    put_u8(&w, 0);
+    uint8_t n = 0;
+    for (int i = 0; i < FAVOR_MAX; i++) {
+        const favor_t *f = &g.favors[i];
+        if (!f->kind) continue;
+        uint32_t left = f->deadline > g.tick ? (f->deadline - g.tick) / TICK_HZ : 0;
+        uint32_t need = f->kind == FAVOR_ESCORT ? (uint32_t)f->count * 60 * TICK_HZ : FAVOR_RESCUE_HOLD;
+        uint32_t pct = f->kind == FAVOR_DELIVERY ? 0 : f->progress * 100 / need;
+        int ps = slot_of_profile(f->poster);
+        int x = f->x, y = f->y;
+        if (f->kind == FAVOR_RESCUE && ps >= 0) x = g.players[ps].x, y = g.players[ps].y; // o barco avariado, onde estiver
+        put_u8(&w, (uint8_t)i);
+        put_u8(&w, f->kind);
+        put_u8(&w, f->state);
+        put_u8(&w, f->species);
+        put_u8(&w, f->count);
+        put_u32(&w, f->reward);
+        put_u16(&w, (uint16_t)(left > 0xFFFF ? 0xFFFF : left));
+        put_u16(&w, (uint16_t)x);
+        put_u16(&w, (uint16_t)y);
+        put_u8(&w, (uint8_t)(pct > 100 ? 100 : pct));
+        put_i16(&w, g.profiles[f->poster].reputation);
+        put_name(&w, g.profiles[f->poster].name);
+        if (f->helper_npc >= 0) {
+            put_u8(&w, FAVOR_HELPER_NPC);
+            put_name(&w, prof(&g.players[f->helper_npc])->name);
+        } else if (f->helper >= 0) {
+            put_u8(&w, FAVOR_HELPER_PERSON);
+            put_name(&w, g.profiles[f->helper].name);
+        } else {
+            put_u8(&w, FAVOR_HELPER_NONE);
+            put_name(&w, "");
+        }
+        n++;
+    }
+    w.buf[count_at] = n;
+    send_w(slot, &w);
+}
+
+// Servidor reiniciou: os favores (que só ficam na memória) se perderam, então
+// a garantia de cada perfil volta para o dinheiro dele.
+static void favors_refund_all_at_boot(void) {
+    for (int i = 0; i < MAX_PROFILES; i++) {
+        profile_t *pr = &g.profiles[i];
+        if (!pr->used || !pr->escrow) continue;
+        pr->money += pr->escrow;
+        pr->escrow = 0;
+        save_profile(i);
+    }
+}
+
 // --- API --------------------------------------------------------------------
 
 void game_init(uint32_t seed, uint32_t random_seed, game_send_fn send) {
@@ -2718,15 +4974,19 @@ void game_init(uint32_t seed, uint32_t random_seed, game_send_fn send) {
     place_armory();
     new_catalog();
     storage_load_all(g.profiles, MAX_PROFILES);
+    favors_refund_all_at_boot();
     update_schools();
     g.next_event = EVENT_FIRST + rnd_below(EVENT_FIRST);
     g.ghost = -1;
     g.next_boss = BOSS_FIRST + rnd_below(BOSS_FIRST);
+    for (int k = 1; k < BOSS_COUNT; k++) brain_init(&g.boss_brain[k], BOSS_MOVES[k].count, g.seed ^ (0xB055u * (uint32_t)k));
+    brain_init(&g.pirate_brain, PIRATE_ARMS, g.seed ^ 0xB0A7u);
+    g.next_pirate = PIRATE_FIRST;
     g.weather.ends = WEATHER_FIRST + rnd_below(WEATHER_FIRST); // começa limpo
 }
 
 int game_connect(void) {
-    for (int i = 0; i < MAX_PLAYERS; i++) {
+    for (int i = 0; i < HUMAN_SLOTS; i++) { // os slots do fim são dos NPCs
         if (g.players[i].state == SLOT_FREE) {
             g.players[i] = (player_t){.state = SLOT_CONNECTED};
             return i;
@@ -2736,17 +4996,17 @@ int game_connect(void) {
 }
 
 void game_disconnect(int slot) {
-    if (slot < 0 || slot >= MAX_PLAYERS) return;
+    if (slot < 0 || slot >= HUMAN_SLOTS) return;
     player_t *p = &g.players[slot];
     int was_playing = p->state == SLOT_PLAYING;
     g.boss.dmg[slot] = 0; // o próximo a usar o slot não herda o dano no boss
-    if (was_playing) storage_save(p->profile, prof(p));
+    if (was_playing) save(p);
     p->state = SLOT_FREE;
     if (was_playing) send_rank(-1);
 }
 
 void game_receive(int slot, const uint8_t *data, size_t len) {
-    if (slot < 0 || slot >= MAX_PLAYERS || len < 1) return;
+    if (slot < 0 || slot >= HUMAN_SLOTS || len < 1) return;
     player_t *p = &g.players[slot];
     if (p->state == SLOT_CONNECTED) {
         if (data[0] == C_JOIN) join(slot, data + 1, len - 1);
@@ -2758,6 +5018,13 @@ void game_receive(int slot, const uint8_t *data, size_t len) {
         if (len < 3) return;
         p->dx = (int8_t)data[1] > 0 ? 1 : (int8_t)data[1] < 0 ? -1 : 0;
         p->dy = (int8_t)data[2] > 0 ? 1 : (int8_t)data[2] < 0 ? -1 : 0;
+        p->steer_mode = 0;
+        break;
+    case C_STEER:
+        if (len < 3) return;
+        p->throttle = (int8_t)data[1] < -127 ? -127 : (int8_t)data[1];
+        p->rudder = (int8_t)data[2] < -127 ? -127 : (int8_t)data[2];
+        p->steer_mode = 1;
         break;
     case C_SELL:
         if (len < 2 || (data[1] >= FISH_COUNT && data[1] != FISH_NONE)) return;
@@ -2796,20 +5063,236 @@ void game_receive(int slot, const uint8_t *data, size_t len) {
     case C_WAYPOINT:
         if (len >= 6) set_waypoint(slot, data[1], data[2] | data[3] << 8, data[4] | data[5] << 8);
         break;
+    case C_FAVOR_POST:
+        if (len >= 8)
+            favor_post(slot, data[1], data[2], data[3],
+                       (uint32_t)data[4] | (uint32_t)data[5] << 8 | (uint32_t)data[6] << 16 | (uint32_t)data[7] << 24);
+        break;
+    case C_FAVOR_TAKE:
+        if (len >= 2) favor_take(slot, data[1]);
+        break;
+    case C_FAVOR_CANCEL:
+        if (len >= 2) favor_cancel(slot, data[1]);
+        break;
     }
 }
 
 void game_save_all(void) {
     for (int i = 0; i < MAX_PLAYERS; i++)
-        if (g.players[i].state == SLOT_PLAYING) storage_save(g.players[i].profile, prof(&g.players[i]));
+        if (is_human(&g.players[i])) save(&g.players[i]);
 }
 
 size_t game_chunks(void) { return chunks_count(); }
 
+// --- o que os agentes estão pensando (rota /agentes) ----------------------------
+//
+// Um retrato só de leitura dos cérebros, para estudar e para o painel do
+// servidor de teste. Cada cérebro vai com o mesmo formato:
+//   "medias": a média de cada braço (na unidade da recompensa dele),
+//   "vezes": quantas vezes cada braço foi jogado,
+//   "epsilon": a chance de explorar agora (0 a 1), "melhor": o braço de maior média.
+// Unidades: NPC em reais por minuto de viagem; pirata em reais por caçada;
+// boss em pontos (10 × dano dado menos o dano levado, por golpe).
+
+static const char *NPC_STRATEGY_NAMES[NPC_STRATEGIES] = {"perto de casa", "caça cardume", "estoque cheio", "vende na vila"};
+static const char *NPC_PHASE_NAMES[] = {"indo", "pescando", "voltando"};
+static const char *PIRATE_ARM_NAMES[PIRATE_ARMS] = {"o mais rico", "o mais fraco", "o mais sozinho"};
+static const char *PIRATE_PHASE_NAMES[] = {"rondando", "caçando", "saqueando", "fugindo"};
+static const char *BOSS_NAMES[BOSS_COUNT] = {"", "Megalodon", "Kraken", "Cthulhu"};
+static const char *BMOVE_NAMES[] = {"", "investida", "mergulho", "frenesi", "tentáculos", "disparada",
+                                    "tinta", "redemoinho", "anel", "chamado", "olhar"};
+static const char *BSTAGE_NAMES[] = {"", "chegando", "avisando", "batendo", "descansando"};
+
+// Um escritor de texto que nunca passa do fim do buffer (o que não cabe some).
+typedef struct {
+    char *buf;
+    size_t cap, len;
+} json_t;
+
+static void jput(json_t *j, const char *fmt, ...) {
+    if (j->len + 1 >= j->cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(j->buf + j->len, j->cap - j->len, fmt, ap);
+    va_end(ap);
+    if (n > 0) j->len = j->len + (size_t)n < j->cap ? j->len + (size_t)n : j->cap - 1;
+}
+
+// Um texto entre aspas, com " e \ escapados (os nomes já são validados, mas não custa).
+static void jstr(json_t *j, const char *s) {
+    jput(j, "\"");
+    for (; *s; s++) jput(j, *s == '"' || *s == '\\' ? "\\%c" : "%c", *s);
+    jput(j, "\"");
+}
+
+// Um cérebro: medias (divididas por `unit` para virar reais ou pontos), vezes, epsilon e melhor.
+static void jbrain(json_t *j, const brain_t *b, int unit) {
+    jput(j, "\"medias\":[");
+    for (int k = 0; k < b->arms; k++) jput(j, "%s%.2f", k ? "," : "", (double)b->value[k] / unit);
+    jput(j, "],\"vezes\":[");
+    for (int k = 0; k < b->arms; k++) jput(j, "%s%u", k ? "," : "", b->tries[k]);
+    jput(j, "],\"epsilon\":%.3f,\"melhor\":%d,\"explorou\":%d", b->epsilon / 1000.0, brain_best(b), b->explored);
+}
+
+// Uma lista de nomes em JSON.
+static void jnames(json_t *j, const char *key, const char *const *names, int n) {
+    jput(j, "\"%s\":[", key);
+    for (int k = 0; k < n; k++) {
+        if (k) jput(j, ",");
+        jstr(j, names[k]);
+    }
+    jput(j, "]");
+}
+
+size_t game_agents_json(char *buf, size_t cap) {
+    json_t j = {.buf = buf, .cap = cap};
+    if (cap) buf[0] = 0;
+    jput(&j, "{\"tick\":%u,", g.tick);
+
+    // Pescadores NPC: cada um tem o seu cérebro.
+    jnames(&j, "estrategias", NPC_STRATEGY_NAMES, NPC_STRATEGIES);
+    jput(&j, ",\"npcs\":[");
+    int first = 1;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        const player_t *p = &g.players[slot];
+        if (p->state != SLOT_PLAYING || !p->ai || is_pirate(slot)) continue;
+        const npc_t *n = npc_of(slot);
+        int home = npc_home_shop(n);
+        jput(&j, "%s{\"id\":%d,\"nome\":", first ? "" : ",", slot);
+        jstr(&j, prof(p)->name);
+        jput(&j, ",\"casa\":\"%s\",\"fase\":\"%s\",\"estrategia\":%d,\"dinheiro\":%.2f,\"porao\":%d,\"vida\":%d,",
+             home > 0 ? "vila" : "porto", NPC_PHASE_NAMES[n->phase], n->brain.current, prof(p)->money / 100.0,
+             hold_count(p), hp(p) * 100 / hp_max(p));
+        jbrain(&j, &n->brain, 100);
+        jput(&j, "}");
+        first = 0;
+    }
+
+    // Piratas: um cérebro só, e os que estão no mar agora.
+    jput(&j, "],\"piratas\":{");
+    jnames(&j, "jeitos", PIRATE_ARM_NAMES, PIRATE_ARMS);
+    jput(&j, ",\"cacadas\":%u,\"afundaram\":%u,\"afundados\":%u,", g.pirate_hunts, g.pirate_kills, g.pirates_sunk);
+    jbrain(&j, &g.pirate_brain, 100);
+    jput(&j, ",\"no_mar\":[");
+    first = 1;
+    for (int slot = HUMAN_SLOTS; slot < MAX_PLAYERS; slot++) {
+        if (!is_pirate(slot)) continue;
+        const player_t *p = &g.players[slot];
+        const npc_t *n = npc_of(slot);
+        jput(&j, "%s{\"id\":%d,\"nome\":", first ? "" : ",", slot);
+        jstr(&j, prof(p)->name);
+        jput(&j, ",\"fase\":\"%s\",\"jeito\":%d,\"presa\":", PIRATE_PHASE_NAMES[n->phase], n->arm);
+        if (n->phase == PIRATE_HUNT && n->prey >= 0) jstr(&j, prof(&g.players[n->prey])->name);
+        else jput(&j, "null");
+        jput(&j, ",\"porao\":%d,\"vida\":%d}", hold_count(p), hp(p) * 100 / hp_max(p));
+        first = 0;
+    }
+
+    // Bosses: um cérebro por tipo, e o que está no mar agora (se tiver).
+    jput(&j, "]},\"bosses\":[");
+    for (int k = 1; k < BOSS_COUNT; k++) {
+        const char *moves[BOSS_MOVES_MAX];
+        for (int m = 0; m < BOSS_MOVES[k].count; m++) moves[m] = BMOVE_NAMES[BOSS_MOVES[k].m[m].move];
+        jput(&j, "%s{\"nome\":", k > 1 ? "," : "");
+        jstr(&j, BOSS_NAMES[k]);
+        jput(&j, ",");
+        jnames(&j, "golpes", moves, BOSS_MOVES[k].count);
+        jput(&j, ",");
+        jbrain(&j, &g.boss_brain[k], 1);
+        jput(&j, "}");
+    }
+    jput(&j, "],\"boss_agora\":");
+    const boss_t *b = &g.boss;
+    if (b->kind) {
+        jput(&j, "{\"nome\":");
+        jstr(&j, BOSS_NAMES[b->kind]);
+        jput(&j, ",\"golpe\":\"%s\",\"etapa\":\"%s\",\"fase\":%d,\"vida\":%d,\"golpes_dados\":%u}", BMOVE_NAMES[b->move],
+             BSTAGE_NAMES[b->stage], b->phase, b->hp_max ? b->hp * 100 / b->hp_max : 0, b->move_count);
+    } else {
+        jput(&j, "null");
+    }
+    jput(&j, "}");
+    return j.len;
+}
+
 int game_online(void) {
     int n = 0;
-    for (int i = 0; i < MAX_PLAYERS; i++) n += g.players[i].state == SLOT_PLAYING;
+    for (int i = 0; i < MAX_PLAYERS; i++) n += is_human(&g.players[i]);
     return n;
+}
+
+void game_stats(game_stats_t *out) {
+    memset(out, 0, sizeof *out);
+    out->tick = g.tick;
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        const player_t *p = &g.players[i];
+        if (p->state != SLOT_PLAYING) continue;
+        if (is_pirate(i)) {
+            out->pirates++;
+            continue;
+        }
+        if (p->ai) {
+            const npc_t *n = npc_of(i);
+            out->npcs++;
+            out->npcs_village += n->villager;
+            out->npc_money += prof(p)->money;
+            out->npc_using[n->brain.current]++;
+            out->npc_best[brain_best(&n->brain)]++;
+            continue;
+        }
+        out->online++;
+        out->money += prof(p)->money;
+        out->hold += (uint32_t)hold_count(p);
+    }
+    out->pirate_hunts = g.pirate_hunts, out->pirate_kills = g.pirate_kills, out->pirates_sunk = g.pirates_sunk;
+    out->pirate_best = g.pirate_brain.arms ? brain_best(&g.pirate_brain) : 0;
+    for (int k = 0; k < PIRATE_ARMS; k++) out->pirate_value[k] = g.pirate_brain.value[k];
+    out->npc_trips = g.npc_trips;
+    out->npc_deaths = g.npc_deaths;
+    out->npc_tows = g.npc_tows;
+    out->npc_left = g.npc_left;
+    out->favors_posted = g.favors_posted, out->favors_done = g.favors_done;
+    out->favors_by_npc = g.favors_by_npc, out->favors_expired = g.favors_expired;
+    out->sold = g.sold;
+    out->earned = g.earned;
+    for (int i = 0; i < MAX_SCHOOLS; i++) out->schools += g.schools[i].alive;
+    for (int i = 0; i < MAX_PREDATORS; i++) out->predators += g.predators[i].alive;
+    out->villages = g.village_count;
+    out->stock_regions = g.stock_used;
+    out->chunks = chunks_count();
+    int n = market_count();
+    for (int sp = 0; sp < FISH_COUNT; sp++) {
+        uint64_t sum = 0;
+        for (int id = 0; id < n; id++) sum += price_cents(market_get(id), sp);
+        out->price_port[sp] = price_cents(&g.port_market, sp);
+        out->price_avg[sp] = (uint32_t)(sum / (uint64_t)n);
+        out->demand_port[sp] = g.port_market.demand[sp];
+        int lo = 255, hi = 0;
+        for (int id = 0; id < n; id++) {
+            int d = market_get(id)->demand[sp];
+            if (d < lo) lo = d;
+            if (d > hi) hi = d;
+        }
+        out->demand_min[sp] = (uint8_t)lo, out->demand_max[sp] = (uint8_t)hi;
+    }
+    // Diferença média de "gosto" (procura - inicial) entre pares de balcões,
+    // vizinhos (a menos de DIFFUSE_RANGE) e longe. Em décimos de %.
+    uint64_t gap[2] = {0}, pairs[2] = {0};
+    for (int a = 0; a < n; a++) {
+        int ax, ay;
+        market_pos(a, &ax, &ay);
+        for (int b = a + 1; b < n; b++) {
+            int bx, by;
+            market_pos(b, &bx, &by);
+            int far = cheb(ax - bx, ay - by) >= DIFFUSE_RANGE;
+            const market_t *ma = market_get(a), *mb = market_get(b);
+            for (int sp = 0; sp < FISH_COUNT; sp++)
+                gap[far] += (uint64_t)iabs((ma->demand[sp] - ma->base[sp]) - (mb->demand[sp] - mb->base[sp]));
+            pairs[far] += FISH_COUNT;
+        }
+    }
+    out->demand_gap_near = pairs[0] ? (uint32_t)(gap[0] * 10 / pairs[0]) : 0;
+    out->demand_gap_far = pairs[1] ? (uint32_t)(gap[1] * 10 / pairs[1]) : 0;
 }
 
 void game_tick(void) {
@@ -2819,6 +5302,8 @@ void game_tick(void) {
     update_weather();
     update_catalog();
     update_schools();
+    for (int i = HUMAN_SLOTS; i < MAX_PLAYERS; i++)
+        if (g.players[i].state == SLOT_PLAYING) npc_think(i); // o NPC "aperta as teclas"
     for (int i = 0; i < MAX_PLAYERS; i++)
         if (g.players[i].state == SLOT_PLAYING) update_player(i);
     
@@ -2826,23 +5311,33 @@ void game_tick(void) {
     update_predators();
     update_boss();
     update_drops();
+    update_favors();
+    if (g.favors_dirty || g.tick % FAVOR_SEND_EVERY == 0) {
+        send_favors(-1);
+        g.favors_dirty = 0;
+    }
     for (int i = 0; i < MAX_PLAYERS; i++)
-        if (g.players[i].state == SLOT_PLAYING) send_state(i);
+        if (is_human(&g.players[i])) send_state(i);
     // Mudou o balcão mais perto? Manda os preços dele na hora, sem esperar o
     // segundo virar (chegar na vila e ver o preço do porto confunde).
     for (int i = 0; i < MAX_PLAYERS; i++)
-        if (g.players[i].state == SLOT_PLAYING && market_near(&g.players[i]) != g.players[i].market) send_prices(i);
+        if (is_human(&g.players[i]) && market_near(&g.players[i]) != g.players[i].market) send_prices(i);
 
     if (g.tick % TICK_HZ == 0) {
         for (int i = 0; i < MAX_PLAYERS; i++) // vilas e sereias perto de cada barco
             if (g.players[i].state == SLOT_PLAYING) struct_resolve_near(g.players[i].x, g.players[i].y);
+        npc_villages();
+        pirates_update();
         market_decay();
         send_prices(-1);
         send_marks(-1);
         send_catalogs(); // a contagem até a troca anda
     }
     if (g.tick % DIFFUSE_EVERY == 0) market_diffuse();
-    if (g.tick % DEMAND_DRIFT_EVERY == 0) market_drift();
+    if (g.tick % DEMAND_DRIFT_EVERY == 0) {
+        if (g.fixed_demand) market_drift();
+        else market_adapt();
+    }
     if (g.tick % 50 == 0) send_rank(-1);
     if (g.tick % SAVE_EVERY == 0) game_save_all();
 }

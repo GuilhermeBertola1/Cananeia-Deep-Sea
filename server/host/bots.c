@@ -6,6 +6,8 @@
 // Metade dos robôs (robo2, robo4...) são exploradores: navegam reto para longe
 // do porto, para o mundo grande trabalhar (chunks, cardumes em volta de cada
 // barco, vilas descobertas). Os outros ficam rodando perto do porto e vendem.
+// No fim sai também quem afundou os robôs (piratas, bichos, bosses ou gente) e
+// quantos peixes as barracudas roubaram (desde a v1.3).
 //
 // Uso: bots [ip] [porta] [robôs] [minutos]
 //   bots                          -> 192.168.4.1 80 8 60 (ESP32 em ponto de acesso)
@@ -82,7 +84,10 @@ static struct {
     uint64_t states, states_min;
     uint64_t gap_max, gap_max_min; // maior buraco entre dois S_STATE (ms)
     unsigned stalls;               // buracos maiores que GAP_LIMIT_MS
+    // Desde a v1.3: quem afundou os robôs, e o que as barracudas roubaram.
+    unsigned died_pirate, died_pred, died_boss, died_player, stolen;
 } st;
+static uint8_t pirate_id[256]; // pelo S_PLAYER: tipo 2 = pirata
 
 static uint32_t rng = 12345;
 static uint32_t rnd(void) {
@@ -194,6 +199,19 @@ static void on_message(int i, const uint8_t *m, size_t len) {
         st.errors++;
         printf("  robo%d recebeu S_ERROR %d\n", i + 1, len > 1 ? m[1] : -1);
         break;
+    case S_PLAYER: // u8 id, u8 cor, u8 tipo (0 gente, 1 NPC, 2 pirata), ...
+        if (len >= 4) pirate_id[m[1]] = m[3] == 2;
+        break;
+    case S_EVENT: // u8 tipo, u8 espécie, u16 qtd, u32 valor
+        if (len < 3) break;
+        if (m[1] == EV_DIED) {
+            if (m[2] >= KILLER_BOSS) st.died_boss++;
+            else if (m[2] >= KILLER_PREDATOR) st.died_pred++;
+            else if (pirate_id[m[2]]) st.died_pirate++;
+            else st.died_player++;
+        }
+        if (m[1] == EV_FISH_STOLEN) st.stolen++;
+        break;
     case S_STATE:
         if (len < 9) return;
         if (b->last_state) {
@@ -205,7 +223,7 @@ static void on_message(int i, const uint8_t *m, size_t len) {
         b->last_state = now;
         b->x = m[5] | m[6] << 8;
         b->y = m[7] | m[8] << 8;
-        b->flags = len > 17 ? m[17] : 0; // u8 flags depois de tick, x, y, dinheiro, capacidade, speed, vel
+        b->flags = len > 23 ? m[23] : 0; // u8 flags depois de tick, x, y, fração, proa, velocidade (v16), dinheiro, capacidade, speed, vel
         st.states++;
         st.states_min++;
         break;
@@ -382,6 +400,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < n_bots; i++) online += bots[i].playing;
     printf("\nFim: %d/%d jogando, %u quedas, %u erros, %u engasgos (> %d ms), maior buraco %llu ms\n", online,
            n_bots, st.drops, st.errors, st.stalls, GAP_LIMIT_MS, (unsigned long long)st.gap_max);
+    printf("Robôs afundados: %u por piratas, %u por bichos, %u por bosses, %u por gente | peixes roubados: %u\n",
+           st.died_pirate, st.died_pred, st.died_boss, st.died_player, st.stolen);
     print_status();
     int passed = online == n_bots && st.drops == 0 && st.errors == 0 && st.stalls == 0;
     printf("%s\n", passed ? "PASSOU: o servidor aguentou." : "NÃO PASSOU: veja as quedas e o /status acima.");

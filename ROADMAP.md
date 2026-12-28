@@ -31,7 +31,8 @@ Cada versão entrega algo jogável. A ordem segue a seção 18 da especificaçã
 | v1.0 | Lançamento: 8 jogadores no ESP32 | Pronta |
 | v1.1 | Comércio: armeiro e mascates nas vilas | Pronta |
 | v1.2 | Mapa procedural montado por regiões | Pronta |
-| v1.3 | Agentes adaptativos: NPCs e bosses que aprendem | Próxima |
+| v1.3 | Agentes adaptativos: NPCs, piratas e bosses que aprendem | Pronta |
+| v1.4 | Aprendizado por reforço com os barcos como agentes | Próxima |
 
 ---
 
@@ -177,14 +178,26 @@ Cada versão entrega algo jogável. A ordem segue a seção 18 da especificaçã
 
 **Pronta quando:** `test_mapa.exe` passa nas 201 sementes; dois capitães navegando para lados opostos veem o mar cheio de cardumes; uma vila longe do porto aparece no mapa só quando o barco chega perto; e vender 200 sardinhas no porto derruba o preço lá bem mais que nas vilas vizinhas.
 
-## v1.3: Agentes adaptativos (próxima)
+## v1.3: Agentes adaptativos (pronta)
 
-**Objetivo:** pescadores NPC, mascates e bosses que mudam o jeito de agir conforme o que dá certo, e o jogo pode rodar sem rede, como simulação.
+**Objetivo:** pescadores NPC, piratas e bosses que mudam o jeito de agir conforme o que dá certo, e o jogo pode rodar sem rede, como simulação.
 
-- [ ] Simulação sem rede (o núcleo do jogo numa biblioteca) para rodar muitas partidas rápido
-- [ ] Pescadores NPC com estratégias diferentes, escolhidas pelo que rende mais
-- [ ] Mascates, armeiro e encomendas que ajustam o preço pela procura
-- [ ] Bosses que escolhem a tática pelo que funcionou contra a turma
-- [ ] Mobs novos: boto-cinza, água-viva, barracuda, jacaré, orca e piratas
+- [x] Simulação sem rede (`sim`): o núcleo do jogo roda sem WebSocket, uma hora em segundos, com CSV da economia
+- [x] Cérebro comum (`brain.c`): bandido multibraço ε-guloso, com teste
+- [x] Pescadores NPC com estratégias diferentes, escolhidas pelo que rende mais, morando no porto e nas vilas
+- [x] Quadro de favores (entrega, escolta e socorro) com garantia, prazo e reputação
+- [x] Balcões que ajustam a procura pelo que recebem (os mascates e o armeiro ficaram com preço fixo)
+- [x] Bosses com golpes avisados, fase 2 e escolha do golpe pelo que funcionou contra a turma
+- [x] Mobs novos: boto-cinza, água-viva, barracuda, jacaré e orca, cada um no seu bioma
+- [x] Piratas que escolhem a presa pelo que rende mais e aprendem juntos
+- [x] Movimento contínuo do barco (proa em ângulo, acelerador e leme), pensando na v1.4
+- [x] Sons dos bichos novos, painel `/painel` com o que os agentes estão pensando
+- [x] Balanceamento pela simulação, robôs contando quem afundou quem, protocolo v18
 
-O plano em passos sai antes de começar a versão. Depois vêm a v1.4 (aprendizado por reforço com os barcos como agentes) e a v1.5 (NPCs com a rede treinada embutida).
+**Pronta quando:** o `sim` roda 1 hora em poucos segundos e sai igual com a mesma semente; no `/painel`, os pescadores NPC preferem estratégias diferentes conforme o porto ou a vila onde moram; e um capitão que pesca longe do porto encontra pirata, orca, jacaré e barracuda, e o `sim` mostra quem afundou quem.
+
+## v1.4: Aprendizado por reforço (próxima)
+
+**Objetivo:** os barcos como agentes de aprendizado por reforço, treinados na simulação sem rede, com o movimento contínuo (`C_STEER`) como ação. Depois vem a v1.5, com os NPCs usando a rede treinada embutida.
+
+O plano em passos sai antes de começar a versão.

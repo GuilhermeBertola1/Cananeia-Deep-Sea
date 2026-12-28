@@ -8,6 +8,14 @@ server/host/test_password
 server/host/bots
 server/host/mapa
 server/host/test_mapa
+server/host/sim
+server/host/test_brain
+server/host/test_favors
+server/host/test_market
+server/host/test_boss
+server/host/test_mobs
+server/host/test_steer
+server/host/test_pirates
 *.bmp
 *.exe
 *.obj
@@ -20,6 +28,9 @@ server/managed_components/
 
 # perfis do servidor de teste
 perfis.bin
+
+# saída da simulação sem rede
+server/host/*.csv
 
 # sobra do protótipo TypeScript (pode apagar a pasta)
 node_modules/

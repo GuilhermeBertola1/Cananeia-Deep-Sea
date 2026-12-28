@@ -24,6 +24,13 @@ Sfx :: enum {
 	Alert, // evento, boss, clima: sino
 	Sink, // um barco afundou
 	Thunder, // relâmpago na tempestade
+	// Bichos e piratas (passo 10 da v1.3)
+	Sting, // queimadura de água-viva: um choque
+	Snap, // bote de jacaré: a mandíbula fechando
+	Steal, // barracuda roubando peixe: um rabo batendo n'água
+	Puff, // boto subindo para respirar
+	Orca, // orca à vista: um assobio
+	Pirate, // pirata à vista: corneta
 }
 
 @(private = "file")
@@ -58,6 +65,12 @@ sound_init :: proc() {
 	audio.sounds[.Alert] = make_alert()
 	audio.sounds[.Sink] = make_sink()
 	audio.sounds[.Thunder] = make_thunder()
+	audio.sounds[.Sting] = make_sting()
+	audio.sounds[.Snap] = make_snap()
+	audio.sounds[.Steal] = make_steal()
+	audio.sounds[.Puff] = make_puff()
+	audio.sounds[.Orca] = make_orca()
+	audio.sounds[.Pirate] = make_pirate()
 
 	audio.ocean_wav = to_wav(make_ocean())
 	audio.ocean = rl.LoadMusicStreamFromMemory(".wav", raw_data(audio.ocean_wav), i32(len(audio.ocean_wav)))
@@ -286,6 +299,68 @@ make_thunder :: proc() -> rl.Sound {
 	defer delete(buf)
 	noise(buf, 0, ms(150), 0.6, 0.3) // estalo
 	noise(buf, 0, len(buf), 4.5, 0.02) // ronco grave
+	return to_sound(buf)
+}
+
+// Choque: uma onda quadrada bem aguda e chiado, curtinhos.
+@(private = "file")
+make_sting :: proc() -> rl.Sound {
+	buf := make([]f32, ms(220))
+	defer delete(buf)
+	tone(buf, 0, ms(180), 2400, 1700, 0.12, true)
+	noise(buf, 0, ms(200), 0.35, 0.9)
+	return to_sound(buf)
+}
+
+// Mandíbula: dois estalos secos (abre e fecha) e um tranco grave.
+@(private = "file")
+make_snap :: proc() -> rl.Sound {
+	buf := make([]f32, ms(320))
+	defer delete(buf)
+	noise(buf, 0, ms(30), 0.9, 0.6)
+	noise(buf, ms(90), ms(130), 1.0, 0.6)
+	tone(buf, ms(90), ms(320), 180, 55, 0.5, true)
+	return to_sound(buf)
+}
+
+// Rabo batendo n'água: um "chuá" curto e um assobio que cai.
+@(private = "file")
+make_steal :: proc() -> rl.Sound {
+	buf := make([]f32, ms(260))
+	defer delete(buf)
+	noise(buf, 0, ms(240), 0.45, 0.7)
+	tone(buf, 0, ms(90), 1300, 400, 0.15)
+	return to_sound(buf)
+}
+
+// Sopro do boto: ruído grave e macio, como ar saindo pelo espiráculo.
+@(private = "file")
+make_puff :: proc() -> rl.Sound {
+	buf := make([]f32, ms(380))
+	defer delete(buf)
+	noise(buf, 0, len(buf), 0.6, 0.18)
+	return to_sound(buf)
+}
+
+// Assobio da orca: sobe e depois desce.
+@(private = "file")
+make_orca :: proc() -> rl.Sound {
+	buf := make([]f32, ms(800))
+	defer delete(buf)
+	tone(buf, 0, ms(450), 900, 1800, 0.22)
+	tone(buf, ms(380), len(buf), 1800, 1150, 0.18)
+	return to_sound(buf)
+}
+
+// Corneta pirata: duas notas graves, sol e ré, com onda quadrada (soa como metal).
+@(private = "file")
+make_pirate :: proc() -> rl.Sound {
+	buf := make([]f32, ms(950))
+	defer delete(buf)
+	tone(buf, 0, ms(380), 196, 196, 0.16, true)
+	tone(buf, 0, ms(380), 392, 392, 0.06)
+	tone(buf, ms(340), len(buf), 147, 147, 0.16, true)
+	tone(buf, ms(340), len(buf), 294, 294, 0.06)
 	return to_sound(buf)
 }
 

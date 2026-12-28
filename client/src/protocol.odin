@@ -3,7 +3,7 @@ package game
 // Lado do cliente do protocolo binário (docs/protocol.md e
 // server/components/game/include/protocol.h). Little-endian, uma mensagem por frame.
 
-PROTOCOL_VERSION :: 11
+PROTOCOL_VERSION :: 18
 NAME_MAX_LEN :: 16
 PASSWORD_MIN_LEN :: 4
 PASSWORD_MAX_LEN :: 32
@@ -23,6 +23,10 @@ C_COMBINE :: 0x0B
 C_BUY :: 0x0C
 C_DELIVER :: 0x0D
 C_WAYPOINT :: 0x0E
+C_FAVOR_POST :: 0x0F
+C_FAVOR_TAKE :: 0x10
+C_FAVOR_CANCEL :: 0x11
+C_STEER :: 0x12 // desde a v16: acelerador e leme (-127 a 127), para robôs e RL
 
 // Servidor -> cliente
 S_WELCOME :: 0x81
@@ -37,6 +41,14 @@ S_INVENTORY :: 0x89
 S_BOAT :: 0x8A
 S_CATALOG :: 0x8B
 S_WAYPOINTS :: 0x8C
+S_FAVORS :: 0x8D
+
+// Estratégia da viagem de um pescador NPC (o byte "estratégia" do S_PLAYER),
+// na ordem do enum NPC_NEAR_HOME... do game.h. "Casa" é o porto ou a vila do NPC.
+NPC_STRATEGY_NAMES := [4]string{"perto de casa", "caça cardume", "estoque cheio", "vende na vila"}
+// Como um pirata escolhe a presa (o byte "estratégia" do S_PLAYER quando o tipo é 2),
+// na ordem do enum PIRATE_RICH... do game.h.
+PIRATE_ARM_NAMES := [3]string{"atrás do mais rico", "atrás do mais fraco", "atrás do mais sozinho"}
 
 WAYPOINT_COUNT :: 8
 
@@ -95,6 +107,35 @@ EV_CATALOG :: 45
 EV_QUEST_DONE :: 46
 EV_QUEST_WAIT :: 47
 EV_QUEST_MISSING :: 48
+// Favores: `espécie` é o tipo (FAVOR_*), `valor` a recompensa;
+// `quantidade` = 1 quando é com você como ajudante.
+EV_FAVOR_POSTED :: 49
+EV_FAVOR_TAKEN :: 50
+EV_FAVOR_DONE :: 51
+EV_FAVOR_EXPIRED :: 52
+EV_FAVOR_REFUSED :: 53 // aqui `espécie` é o motivo (FAVOR_ERR_*)
+EV_FAVOR_CANCELLED :: 54
+EV_FAVOR_FAILED :: 55
+// Desde a v17: um bicho roubou peixe do porão. `espécie` = peixe, `valor` = tipo do bicho.
+EV_FISH_STOLEN :: 56
+// Desde a v18: você afundou um pirata. `espécie` = id dele, `valor` = recompensa.
+EV_PIRATE_SUNK :: 57
+
+// Quadro de favores (S_FAVORS e C_FAVOR_*).
+FAVOR_DELIVERY :: 1 // entregar peixe no cais de quem pediu
+FAVOR_ESCORT :: 2 // ficar perto de quem pediu por N minutos
+FAVOR_RESCUE :: 3 // parar do lado de um barco avariado até ele voltar com metade da vida
+FAVOR_OPEN :: 1
+FAVOR_TAKEN :: 2
+FAVOR_HELPER_NONE :: 0
+FAVOR_HELPER_PERSON :: 1
+FAVOR_HELPER_NPC :: 2
+FAVOR_ERR_HAS_ONE :: 1
+FAVOR_ERR_MONEY :: 2
+FAVOR_ERR_PLACE :: 3
+FAVOR_ERR_FULL :: 4
+FAVOR_ERR_INVALID :: 5
+FAVOR_ERR_TAKE :: 6
 
 // Lojas do C_BUY: o armeiro, e o mascate da vila v é SHOP_VILLAGE + v.
 SHOP_ARMORY :: 0
@@ -106,6 +147,11 @@ KILLER_PREDATOR :: 0x80
 KILLER_BOSS :: 0xA0
 PRED_SHARK :: 0
 PRED_GHOST :: 1
+PRED_BOTO :: 2 // desde a v15: não ataca, ajuda a pescar
+PRED_JELLY :: 3 // desde a v15: água-viva
+PRED_BARRACUDA :: 4 // desde a v17: rouba peixe do porão
+PRED_GATOR :: 5 // desde a v17: jacaré, dá o bote no raso
+PRED_ORCA :: 6 // desde a v17: caça tubarão e barco
 
 WORLD_NONE :: 0
 WORLD_STORM :: 1
@@ -121,6 +167,25 @@ BOSS_NONE :: 0
 BOSS_MEGALODON :: 1
 BOSS_KRAKEN :: 2
 BOSS_CTHULHU :: 3
+
+// Golpes dos bosses (bloco do boss no S_STATE, desde a v14).
+BMOVE_NONE :: 0
+BMOVE_CHARGE :: 1 // Megalodon: investida até o ponto avisado
+BMOVE_DIVE :: 2 // Megalodon: some e sai embaixo do círculo
+BMOVE_FRENZY :: 3 // Megalodon, fase 2
+BMOVE_GRAB :: 4 // Kraken: tentáculos
+BMOVE_DASH :: 5 // Kraken: dispara em linha reta
+BMOVE_INK :: 6 // Kraken: 12 jatos de tinta em volta
+BMOVE_WHIRL :: 7 // Kraken, fase 2: redemoinho que puxa
+BMOVE_RING :: 8 // Cthulhu: anel de tiros que gira
+BMOVE_CALL :: 9 // Cthulhu: chama tubarões
+BMOVE_GAZE :: 10 // Cthulhu, fase 2: olhar em linha
+// Etapa do golpe: chegando perto, avisando (desenhar onde vai bater), batendo, descansando.
+BSTAGE_NONE :: 0
+BSTAGE_APPROACH :: 1
+BSTAGE_WARN :: 2
+BSTAGE_HIT :: 3
+BSTAGE_REST :: 4
 
 MARK_SCHOOL :: 1
 MARK_BAG :: 2
@@ -199,6 +264,13 @@ send_input :: proc(dx, dy: i8) {
 	net_send(buf[:])
 }
 
+// Dirige pelo acelerador e pelo leme em vez das setas (vale até o próximo C_INPUT).
+// O jogo não usa: fica para os robôs e o RL, que querem comandos contínuos.
+send_steer :: proc(throttle, rudder: i8) {
+	buf := [3]u8{C_STEER, u8(throttle), u8(rudder)}
+	net_send(buf[:])
+}
+
 send_sell :: proc(species: u8) {
 	buf := [2]u8{C_SELL, species}
 	net_send(buf[:])
@@ -262,5 +334,24 @@ send_deliver :: proc() {
 // Marca o waypoint `index` em (x, y). (0, 0) apaga.
 send_waypoint :: proc(index: u8, x, y: i32) {
 	buf := [6]u8{C_WAYPOINT, index, u8(x), u8(x >> 8), u8(y), u8(y >> 8)}
+	net_send(buf[:])
+}
+
+// Pede um favor. `a` é a espécie (entrega) ou os minutos (escolta). A recompensa sai
+// do seu dinheiro na hora e fica em garantia no servidor.
+send_favor_post :: proc(kind, a, count: u8, reward: u32) {
+	buf := [8]u8{C_FAVOR_POST, kind, a, count, u8(reward), u8(reward >> 8), u8(reward >> 16), u8(reward >> 24)}
+	net_send(buf[:])
+}
+
+// Aceita o favor `index` do quadro.
+send_favor_take :: proc(index: u8) {
+	buf := [2]u8{C_FAVOR_TAKE, index}
+	net_send(buf[:])
+}
+
+// Cancela o seu pedido, ou desiste do favor que aceitou.
+send_favor_cancel :: proc(index: u8) {
+	buf := [2]u8{C_FAVOR_CANCEL, index}
 	net_send(buf[:])
 }

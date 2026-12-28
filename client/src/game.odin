@@ -7,13 +7,15 @@ import "core:fmt"
 import "core:strings"
 import rl "vendor:raylib"
 
-MAX_PLAYERS :: 8
+MAX_PLAYERS :: 72 // 8 pessoas + até 64 pescadores NPC (igual ao game.h do servidor)
 MAX_SCHOOLS :: 288
 RANK_SIZE :: 10
 MAX_SHOTS :: 32
 MAX_MARKS :: 157 // cardumes (até 120 perto do barco) + bags e coroas (32) + a sereia + o forte + 3 vilas
 PEDDLER_ITEMS :: 2
-MAX_PREDATORS :: 68
+MAX_PREDATORS :: 40 // o servidor manda no máximo 40 bichos (PRED_SEND_MAX)
+BOTO_HELP :: 6 // igual ao game.c: boto a até 6 células ajuda a pescar
+BOTO_GRUDGE_SECS :: 600 // atirou num boto: eles fogem de você por 10 min
 LOOT_SLOTS :: 4
 CROWN_BOUNTY_CENTS :: 2500 // o mercenário paga $25 por coroa
 LOG_SIZE :: 6
@@ -33,11 +35,16 @@ Player_Info :: struct {
 	name_buf: [NAME_MAX_LEN]u8,
 	name:     string,
 	color:    u8,
+	npc:      bool, // pescador NPC ou pirata do servidor (não é gente)
+	pirate:   bool, // pirata (desde a v18)
+	strategy: u8,   // NPC: índice em NPC_STRATEGY_NAMES; pirata: em PIRATE_ARM_NAMES
 }
 
 Boat :: struct {
 	id:     u8,
 	x, y:   i32,
+	fx, fy: u8, // onde dentro da célula (0 a 255; 128 = no meio)
+	angle:  u8, // proa: 0 = leste, 64 = sul, 128 = oeste, 192 = norte
 	look:   u8,
 	hp_pct: u8, // vida em %, para a barrinha em cima do barco
 }
@@ -66,7 +73,7 @@ Mark :: struct {
 
 // Tubarão ou navio fantasma perto do barco.
 Predator :: struct {
-	kind:   u8, // PRED_SHARK ou PRED_GHOST
+	kind:   u8, // PRED_SHARK, PRED_GHOST, PRED_BOTO, PRED_JELLY, PRED_BARRACUDA, PRED_GATOR ou PRED_ORCA
 	x, y:   i32,
 	hp_pct: u8,
 }
@@ -87,7 +94,11 @@ Boss :: struct {
 	radius:     i32, // o corpo: tiro a até `radius` células do centro acerta
 	hp, hp_max: int,
 	secs:       int, // segundos até ele ir embora
-	attack:     int, // ticks do ataque que está acontecendo (para desenhar)
+	attack:     int, // 1 enquanto está batendo (o desenho fica vermelho)
+	move:       u8, // BMOVE_* do golpe de agora
+	stage:      u8, // BSTAGE_*
+	phase:      int, // 1, ou 2 abaixo de metade da vida
+	tx, ty:     i32, // onde o golpe vai bater
 }
 
 // Catálogo do mascate da vila onde o barco está (vem no S_CATALOG).
@@ -148,6 +159,11 @@ State :: struct {
 	// eu
 	my_id:         u8,
 	x, y:          i32,
+	fx, fy:        u8, // onde dentro da célula (0 a 255; 128 = no meio)
+	angle:         u16, // proa: 0 = leste, 16384 = sul (65536 = volta inteira)
+	speed_q:       int, // velocidade em 1/16 de célula/s
+	pos:           [2]f32, // onde o barco é desenhado, em células (anda liso entre os estados)
+	boat_pos:      [MAX_PLAYERS][2]f32, // o mesmo para os outros barcos
 	money:         u32,
 	capacity:      int,
 	speed:         int,
@@ -194,6 +210,10 @@ State :: struct {
 	mark_count:    int,
 	predators:     [MAX_PREDATORS]Predator,
 	pred_count:    int,
+	boto_grudge:   f64, // até quando os botos estão bravos com você (rl.GetTime)
+	next_puff:     f64, // quando o boto por perto respira de novo (rl.GetTime)
+	orca_seen:     f64, // a última vez que tinha orca na tela
+	pirate_seen:   f64, // e pirata
 	world:         World_Event,
 	boss:          Boss,
 	rank:          [RANK_SIZE]Rank_Entry,
@@ -273,6 +293,8 @@ update :: proc() {
 		if s.merc_open do draw_mercenary()
 		if s.mermaid_open do draw_mermaid()
 		if s.mech_open do draw_mechanic()
+		if fv.board_open do draw_favor_board()
+		if fv.post_open do draw_favor_post()
 		if s.inv_open do draw_inventory()
 		if s.big_map do draw_big_map()
 	}
@@ -330,20 +352,21 @@ start_offline :: proc() {
 	s.join_message = ""
 	welcome(1337)
 	s.x, s.y = DOCK_X, DOCK_Y + 2
+	s.fx, s.fy = 128, 128 // sem servidor o barco anda de célula em célula, sempre no meio
 	s.players[0].name = string(s.name_buf[:s.name_len])
 	add_log("Modo offline: sem servidor, só dá para navegar.")
 }
 
 // --- jogando -------------------------------------------------------------------
 
-// Alguma janela aberta (NPC ou inventário): o barco não anda nem atira.
+// Alguma janela aberta (NPC, quadro de favores ou inventário): o barco não anda nem atira.
 menu_open :: proc() -> bool {
-	return s.shop_open || s.yard_open || s.inv_open || s.merc_open || s.mermaid_open || s.mech_open || s.armory_open || s.peddler_open
+	return s.shop_open || s.yard_open || s.inv_open || s.merc_open || s.mermaid_open || s.mech_open || s.armory_open || s.peddler_open || fv.board_open || fv.post_open
 }
 
-// Fecha as janelas dos NPCs. O inventário fica como está.
-@(private = "file")
+// Fecha as janelas dos NPCs e as do quadro de favores. O inventário fica como está.
 close_npcs :: proc() {
+	close_favors()
 	s.shop_open = false
 	s.yard_open = false
 	s.armory_open = false
@@ -354,13 +377,49 @@ close_npcs :: proc() {
 }
 
 @(private = "file")
+// Avisos pelo som de quem está por perto (passo 10 da v1.3): o boto que nada
+// do lado respira de tempos em tempos, e a orca e o pirata que aparecem na
+// tela tocam um aviso (só se não estavam na tela há um tempo, para não repetir).
+ORCA_CUE_GAP :: 30 // segundos sem orca na tela para avisar de novo
+PIRATE_CUE_GAP :: 60
+
+@(private = "file")
+watch_sightings :: proc() {
+	now := rl.GetTime()
+	boto, orca := false, false
+	for p in s.predators[:s.pred_count] {
+		if p.kind == PRED_BOTO && abs(p.x - s.x) <= BOTO_HELP && abs(p.y - s.y) <= BOTO_HELP do boto = true
+		if p.kind == PRED_ORCA do orca = true
+	}
+	if boto && now >= s.next_puff {
+		if s.next_puff > 0 do play_sfx(.Puff) // o primeiro só marca a hora
+		s.next_puff = now + 3 + f64(rl.GetRandomValue(0, 40)) / 10
+	}
+	if orca {
+		if now - s.orca_seen > ORCA_CUE_GAP do play_sfx(.Orca)
+		s.orca_seen = now
+	}
+	pirate := -1
+	for b in s.boats[:s.boat_count] do if s.players[b.id].pirate do pirate = int(b.id)
+	if pirate >= 0 {
+		if now - s.pirate_seen > PIRATE_CUE_GAP {
+			play_sfx(.Pirate)
+			add_popup(COLOR_PIRATE, "Pirata à vista!")
+			add_log("Pirata à vista: %s! Ele caça quem está sozinho, fraco ou com o porão cheio.", s.players[pirate].name)
+		}
+		s.pirate_seen = now
+	}
+}
+
 update_playing :: proc() {
+	watch_sightings()
 	if rl.IsKeyPressed(.I) {
 		s.inv_open = !s.inv_open
 		close_npcs()
 		s.discard_armed = false
 	}
 	if s.inv_open do update_inventory()
+	update_favor_keys()
 	dx, dy: i8
 	if !menu_open() {
 		if rl.IsKeyDown(.A) || rl.IsKeyDown(.LEFT) do dx -= 1
@@ -579,6 +638,35 @@ offline_move :: proc(dx, dy: i8) {
 
 tile_at :: proc(x, y: i32) -> Tile {return chunks_tile(x, y)}
 
+// --- movimento liso -----------------------------------------------------------------
+// O servidor manda a posição 10 vezes por segundo; a tela desenha 60. Para o barco
+// não andar aos trancos, cada quadro ele anda um pedaço do caminho até onde o servidor
+// disse que está. A posição é em células com fração: 10.0 = no meio da célula 10.
+
+// Onde o servidor diz que o barco está (célula + fração, 128 = meio da célula).
+@(private = "file")
+target_pos :: proc(x, y: i32, fx, fy: u8) -> [2]f32 {
+	return {f32(x) + (f32(fx) - 128) / 256, f32(y) + (f32(fy) - 128) / 256}
+}
+
+// Chega perto do alvo: a cada quadro anda uma parte da distância que falta (mais
+// rápido quanto mais longe). Pulos grandes (morreu, foi rebocado) vão direto.
+@(private = "file")
+follow :: proc(pos: ^[2]f32, target: [2]f32, dt: f32) {
+	d := target - pos^
+	if abs(d.x) > 3 || abs(d.y) > 3 {
+		pos^ = target
+		return
+	}
+	pos^ += d * min(1, dt * 12)
+}
+
+smooth_boats :: proc() {
+	dt := rl.GetFrameTime()
+	follow(&s.pos, target_pos(s.x, s.y, s.fx, s.fy), dt)
+	for b in s.boats[:s.boat_count] do follow(&s.boat_pos[b.id], target_pos(b.x, b.y, b.fx, b.fy), dt)
+}
+
 // --- conferência do mapa ------------------------------------------------------------
 // O cliente gera o mapa sozinho (chunks.odin). Para saber se ficou igual ao do
 // servidor, o S_WELCOME traz o checksum de algumas regiões de teste (perto do
@@ -617,7 +705,6 @@ add_log :: proc(format: string, args: ..any) {
 	s.log_count += 1
 }
 
-@(private = "file")
 add_popup :: proc(color: rl.Color, format: string, args: ..any) {
 	p := &s.popups[s.popup_next]
 	s.popup_next = (s.popup_next + 1) % len(s.popups)
@@ -651,10 +738,26 @@ village_fav :: proc() -> (int, bool) {
 	return 0, false
 }
 
+// Nome do bicho com artigo, para o registro ("o tubarão", "a orca").
+pred_name :: proc(kind: int) -> string {
+	switch kind {
+	case PRED_GHOST: return "o navio fantasma"
+	case PRED_BOTO: return "o boto"
+	case PRED_JELLY: return "a água-viva"
+	case PRED_BARRACUDA: return "a barracuda"
+	case PRED_GATOR: return "o jacaré"
+	case PRED_ORCA: return "a orca"
+	}
+	return "o tubarão"
+}
+
 // Quem atacou: um jogador, um bicho (KILLER_PREDATOR + tipo) ou um boss (KILLER_BOSS + tipo).
 attacker_name :: proc(id: int) -> string {
 	if id == KILLER_PREDATOR + PRED_SHARK do return "Um tubarão"
 	if id == KILLER_PREDATOR + PRED_GHOST do return "O navio fantasma"
+	if id == KILLER_PREDATOR + PRED_JELLY do return "Uma água-viva"
+	if id == KILLER_PREDATOR + PRED_GATOR do return "Um jacaré"
+	if id == KILLER_PREDATOR + PRED_ORCA do return "Uma orca"
 	if id == KILLER_BOSS + BOSS_MEGALODON do return "O Megalodon"
 	if id == KILLER_BOSS + BOSS_KRAKEN do return "O Kraken"
 	if id == KILLER_BOSS + BOSS_CTHULHU do return "O Cthulhu"
@@ -734,9 +837,14 @@ on_net_message :: proc(data: []u8) {
 	case S_PLAYER:
 		id := read_u8(&r)
 		color := read_u8(&r)
+		npc := read_u8(&r)
+		strategy := read_u8(&r)
 		if !r.ok || id >= MAX_PLAYERS do return
 		p := &s.players[id]
 		p.color = color
+		p.npc = npc != 0
+		p.pirate = npc == 2
+		p.strategy = strategy
 		p.name = read_name(&r, p.name_buf[:])
 
 	case S_EVENT:
@@ -807,12 +915,20 @@ on_net_message :: proc(data: []u8) {
 		case EV_SAFE_ZONE:
 			add_log("Zona segura: perto do porto ninguém atira.")
 		case EV_KILL:
+			if s.players[species].pirate do break // quem conta é o EV_PIRATE_SUNK, logo antes
 			play_sfx(.Sink)
 			add_popup(COLOR_ACCENT, "Afundou %s!", player_name(species))
 			add_log("Você afundou %s! A bag e a coroa ficaram boiando.", player_name(species))
 		case EV_DIED:
 			play_sfx(.Sink)
 			add_log("%s afundou seu barco! %d peixe(s) ficaram na bag. Você voltou ao porto.", attacker_name(species), count)
+			if species < MAX_PLAYERS && s.players[species].pirate && count > 0 {
+				add_log("O pirata vai atrás da sua bag. Volte rápido, ou ele fica com os peixes!")
+			}
+		case EV_PIRATE_SUNK:
+			play_sfx(.Coin)
+			add_popup(COLOR_ACCENT, "+%s", money_text(value))
+			add_log("Afundou o pirata %s! O porto paga %s, e o saque dele ficou boiando.", player_name(species), money_text(value))
 		case EV_LOOT:
 			play_sfx(.Item)
 			what := "bag" if species == LOOT_BAG else "coroa"
@@ -891,23 +1007,61 @@ on_net_message :: proc(data: []u8) {
 			add_log("Mascate: \"Essa você já me entregou. Volte na próxima troca.\"")
 		case EV_QUEST_MISSING:
 			add_log("Mascate: \"Preciso de %d %s, e você só tem %d.\"", count, species_name(species), value)
+		case EV_FAVOR_POSTED ..= EV_FAVOR_FAILED:
+			favor_event(kind, u8(species), count, value)
 		case EV_CANT_COMBINE:
 			add_log("Mecânico: \"Só junto dois itens do mesmo tipo, marujo.\"")
 		case EV_BITTEN:
-			play_sfx(.Hurt)
+			switch species {
+			case PRED_JELLY: play_sfx(.Sting)
+			case PRED_GATOR: play_sfx(.Snap)
+			case: play_sfx(.Hurt)
+			}
 			add_popup({255, 107, 107, 255}, "-%d vida", count)
-			add_log("Um tubarão te mordeu! -%d de vida, sobrou %d. Fuja para o raso!", count, value)
+			switch species {
+			case PRED_JELLY:
+				add_log("Queimadura de água-viva! -%d de vida, sobrou %d. Saia da mancha.", count, value)
+			case PRED_GATOR:
+				add_log("Bote de jacaré! -%d de vida, sobrou %d. Cuidado no raso do mangue.", count, value)
+			case PRED_ORCA:
+				add_log("Uma orca te mordeu! -%d de vida, sobrou %d. Ferida, ela foge.", count, value)
+			case:
+				add_log("Um tubarão te mordeu! -%d de vida, sobrou %d. Fuja para o raso!", count, value)
+			}
+		case EV_FISH_STOLEN:
+			play_sfx(.Steal)
+			add_popup({255, 107, 107, 255}, "-1 %s", species_name(species))
+			add_log("Uma barracuda roubou 1 %s do porão! Afaste o cardume ou fuja.", species_name(species))
 		case EV_PREDATOR_HIT:
 			play_sfx(.Hit)
-			what := "o navio fantasma" if species == PRED_GHOST else "o tubarão"
-			add_log("Acertou %s! -%d, sobrou %d de vida nele.", what, count, value)
+			switch species {
+			case PRED_BOTO:
+				s.boto_grudge = rl.GetTime() + BOTO_GRUDGE_SECS
+				add_log("Você acertou um boto! Os botos vão fugir de você por 10 min.")
+			case:
+				add_log("Acertou %s! -%d, sobrou %d de vida.", pred_name(species), count, value)
+			}
 		case EV_PREDATOR_KILL:
+			if species == PRED_BOTO {
+				play_sfx(.Hurt)
+				s.boto_grudge = rl.GetTime() + BOTO_GRUDGE_SECS
+				add_popup({255, 107, 107, 255}, "-%s", money_text(value))
+				add_log("Você matou um boto! Multa de %s e -%d de reputação.", money_text(value), count)
+				break
+			}
+			if species == PRED_JELLY {
+				add_log("Uma água-viva a menos.")
+				break
+			}
 			play_sfx(.Coin)
 			add_popup(COLOR_ACCENT, "+%s", money_text(value))
-			if species == PRED_GHOST {
+			switch species {
+			case PRED_GHOST:
 				add_log("O navio fantasma afundou! Você deu %d de dano e ficou com %s e um baú.", count, money_text(value))
-			} else {
+			case PRED_SHARK:
 				add_log("Afundou um tubarão! O porto paga %s pela barbatana.", money_text(value))
+			case:
+				add_log("Pegou %s! O porto paga %s.", pred_name(species), money_text(value))
 			}
 		case EV_WORLD_START:
 			play_sfx(.Alert)
@@ -1036,6 +1190,9 @@ on_net_message :: proc(data: []u8) {
 		if !r.ok do return
 		s.boat_level = levels
 
+	case S_FAVORS:
+		read_favors(&r)
+
 	case S_WAYPOINTS:
 		n := int(read_u8(&r))
 		for i in 0 ..< n {
@@ -1076,6 +1233,9 @@ read_state :: proc(r: ^Reader) {
 		s.x, s.y = x, y
 		remember_wake()
 	}
+	s.fx, s.fy = read_u8(r), read_u8(r)
+	s.angle = read_u16(r)
+	s.speed_q = int(read_u16(r))
 	s.money = read_u32(r)
 	s.capacity = int(read_u16(r))
 	s.speed = int(read_u8(r))
@@ -1098,7 +1258,9 @@ read_state :: proc(r: ^Reader) {
 	n := int(read_u8(r))
 	s.boat_count = 0
 	for _ in 0 ..< min(n, MAX_PLAYERS) {
-		b := Boat{id = read_u8(r), x = i32(read_u16(r)), y = i32(read_u16(r)), look = read_u8(r), hp_pct = read_u8(r)}
+		b := Boat{id = read_u8(r), x = i32(read_u16(r)), y = i32(read_u16(r))}
+		b.fx, b.fy, b.angle = read_u8(r), read_u8(r), read_u8(r)
+		b.look, b.hp_pct = read_u8(r), read_u8(r)
 		if !r.ok || b.id >= MAX_PLAYERS do break
 		s.boats[s.boat_count] = b
 		s.boat_count += 1
@@ -1144,6 +1306,15 @@ read_state :: proc(r: ^Reader) {
 	bs.hp_max = int(read_u16(r))
 	bs.secs = int(read_u16(r))
 	bs.attack = int(read_u8(r))
+	// Desde a v14: o golpe, a etapa, a fase e onde ele vai bater.
+	bs.move = read_u8(r)
+	bs.stage = read_u8(r)
+	bs.phase = int(read_u8(r))
+	bs.tx = i32(read_u16(r))
+	bs.ty = i32(read_u16(r))
+	if r.ok && bs.phase == 2 && s.boss.phase == 1 && bs.kind == s.boss.kind {
+		add_log("%s está furioso! Golpes mais rápidos, e um golpe novo.", boss_name(bs.kind))
+	}
 	if r.ok do s.boss = bs
 
 	// Desde a v9: o clima.

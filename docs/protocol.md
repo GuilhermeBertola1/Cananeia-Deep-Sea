@@ -22,7 +22,7 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | Byte | Mensagem | Conteúdo |
 | --- | --- | --- |
 | `0x01` | `C_JOIN` | `u8` versão do protocolo, `nome`, `senha`. Nome novo cria o perfil com essa senha |
-| `0x02` | `C_INPUT` | `i8` dx, `i8` dy (−1, 0 ou 1). Mandado só quando a direção muda |
+| `0x02` | `C_INPUT` | `i8` dx, `i8` dy (−1, 0 ou 1). Mandado só quando a direção muda. A proa vira para essa direção e o barco acelera; (0, 0) solta o acelerador. Ver "Movimento contínuo" |
 | `0x03` | `C_SELL` | `u8` espécie (`0xFF` = vender tudo). Só no cais do porto ou de uma vila |
 | `0x04` | `C_EQUIP` | `u8` índice na bolsa (0 a 11). Equipa no slot do tipo do item; se já estiver equipado, desequipa |
 | `0x05` | `C_DISCARD` | `u8` índice na bolsa. Joga o item fora (desequipa antes) |
@@ -35,6 +35,10 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | `0x0C` | `C_BUY` | `u8` loja (0 armeiro, 1 + v mascate da vila v), `u8` oferta. No armeiro, só no cais do forte; no mascate, só no cais daquela vila |
 | `0x0D` | `C_DELIVER` | Entrega a encomenda do mascate da vila onde o barco está |
 | `0x0E` | `C_WAYPOINT` | `u8` índice (0 a 7), `u16` x, `u16` y: marca o waypoint; x = y = 0 apaga |
+| `0x0F` | `C_FAVOR_POST` | `u8` tipo (1 entrega, 2 escolta, 3 socorro), `u8` espécie (entrega) ou minutos (escolta, 1 a 15), `u8` quantidade (entrega, 1 a 50), `u32` recompensa em centavos (mínimo $1). Entrega e escolta só no cais; socorro só avariado no mar. Ver "Quadro de favores" |
+| `0x10` | `C_FAVOR_TAKE` | `u8` índice no quadro: aceita o favor |
+| `0x11` | `C_FAVOR_CANCEL` | `u8` índice no quadro: quem pediu cancela; quem aceitou desiste |
+| `0x12` | `C_STEER` | desde a v16: `i8` acelerador, `i8` leme (−127 a 127). Dirige como num barco de verdade, em vez das setas; vale até o próximo `C_INPUT`. Feito para robôs e RL. Ver "Movimento contínuo" |
 
 ## Servidor → cliente
 
@@ -43,7 +47,7 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | `0x81` | `S_WELCOME` | ao entrar | `u8` seu id, `u32` semente do mapa, `u32` largura, `u32` altura, `u8` ticks por segundo, `u8` n, n × (`u16` rx, `u16` ry, `u32` checksum) das regiões de teste |
 | `0x82` | `S_ERROR` | entrada recusada | `u8` código: 1 nome inválido, 2 nome já online, 3 servidor lotado, 4 versão diferente, 5 senha inválida (tamanho ou caractere), 6 senha errada |
 | `0x83` | `S_STATE` | todo tick (10/s) | ver abaixo |
-| `0x84` | `S_PLAYER` | quando alguém entra | `u8` id, `u8` cor, `nome` |
+| `0x84` | `S_PLAYER` | quando alguém entra, a cada viagem nova de um NPC e a cada caçada nova de um pirata | `u8` id, `u8` cor, `u8` tipo (0 gente, 1 pescador NPC; desde a v18, 2 pirata), `u8` estratégia (do NPC: a da viagem, ver "Pescadores NPC"; do pirata: como escolheu a presa, ver "Piratas"), `nome` |
 | `0x85` | `S_EVENT` | pesca, venda... | `u8` tipo, `u8` espécie, `u16` quantidade, `u32` valor |
 | `0x86` | `S_RANK` | a cada 5 s e após vendas | `u8` n, n × (`u32` dinheiro, `u8` online, `nome`) |
 | `0x87` | `S_MARKS` | a cada 1 s e quando um saque cai ou some | `u8` n, n × (`u16` x, `u16` y, `u8` tipo, `u8` extra) — pontos do minimapa |
@@ -52,12 +56,16 @@ Código: `server/components/game/include/protocol.h` (servidor) e `client/src/pr
 | `0x8A` | `S_BOAT` | ao entrar e depois de um upgrade | `u8` nível da vela, `u8` do casco, `u8` do leme (0 a 4) |
 | `0x8B` | `S_CATALOG` | a cada 1 s para quem está no cais de uma vila, e logo depois de uma compra, entrega ou troca | ver abaixo |
 | `0x8C` | `S_WAYPOINTS` | ao entrar e depois de cada `C_WAYPOINT` | `u8` n (8), n × (`u16` x, `u16` y): os waypoints do jogador, (0, 0) = vazio. Ficam no perfil e só o dono recebe |
+| `0x8D` | `S_FAVORS` | a cada 2 s e quando o quadro muda | o quadro de favores, ver "Quadro de favores" |
 
 ### `S_STATE`
 
 ```
 u32 tick
-u16 x, u16 y            sua posição
+u16 x, u16 y            sua posição (a célula)
+u8  fx, u8 fy           desde a v16: onde dentro da célula, em 1/256 (128 = no meio)
+u16 proa                desde a v16: ângulo, 0 = leste, 16384 = sul, 32768 = oeste, 49152 = norte
+u16 velocidade fina     desde a v16: em 1/16 de célula/s
 u32 dinheiro
 u16 capacidade do porão
 u8  velocidade máxima (células/s)
@@ -70,26 +78,33 @@ u8  flags               bit 0 = está no cais, bit 1 = barco avariado (vida 0),
 u16 vida, u16 vida máxima
 u8  recarga             ticks até poder atirar de novo (0 = pronto)
 u16 porão[9]            quantidade de cada espécie
-u8  jogadores online
-u8  n, n × (u8 id, u16 x, u16 y, u8 visual, u8 vida%)   outros barcos a até 50 células;
+u8  jogadores online     só pessoas (os pescadores NPC não contam)
+u8  n, n × (u8 id, u16 x, u16 y, u8 fx, u8 fy, u8 proa, u8 visual, u8 vida%)
+                        outros barcos a até 50 células; fx e fy como os seus (desde a v16),
+                        proa = ângulo / 256 (0 leste, 64 sul, 128 oeste, 192 norte);
                         visual = nível do casco × 16 + nível da vela
 u8  n, n × (u16 x, u16 y, u8 raio, u8 espécie)   cardumes a até 50 células
 u8  n, n × (u16 x, u16 y)                        tiros voando a até 50 células
 u8  estoque%            peixe que sobrou na região onde o barco está (0 a 100)
-u8  n, n × (u8 tipo, u16 x, u16 y, u8 vida%)     bichos a até 50 células (0 tubarão, 1 navio fantasma)
+u8  n, n × (u8 tipo, u16 x, u16 y, u8 vida%)     bichos a até 50 células, no máximo 40 (0 tubarão, 1 navio fantasma; desde a v15: 2 boto, 3 água-viva; desde a v17: 4 barracuda, 5 jacaré, 6 orca)
 evento do mundo (sempre vem, 10 bytes):
     u8  tipo            0 nenhum, 1 tempestade, 2 maré de lulas, 3 navio fantasma
     u16 x, u16 y        centro (no navio fantasma, onde ele está)
     u8  raio
     u16 segundos que faltam
     i8  vento dx, i8 vento dy   para onde a tempestade anda (−1, 0 ou 1)
-boss (sempre vem, 13 bytes, para todos os jogadores, perto ou longe):
+boss (sempre vem, 20 bytes, para todos os jogadores, perto ou longe):
     u8  tipo            0 nenhum, 1 Megalodon, 2 Kraken, 3 Cthulhu
     u16 x, u16 y        centro do corpo
     u8  raio            o tiro acerta a até essa distância do centro
     u16 vida, u16 vida máxima   a vida é uma só para todos
     u16 segundos que faltam     para ele ir embora
-    u8  ataque          ticks do ataque que está acontecendo (investida, tentáculos, anel); 0 = nenhum
+    u8  batendo         1 enquanto um golpe está batendo (o desenho fica vermelho)
+    u8  golpe           desde a v14: 0 nenhum, 1 investida, 2 mergulho, 3 frenesi (Megalodon),
+                        4 tentáculos, 5 dash, 6 tinta, 7 redemoinho (Kraken), 8 anel, 9 chamado, 10 olhar (Cthulhu)
+    u8  etapa           0 nenhuma, 1 chegando perto, 2 avisando, 3 batendo, 4 descansando
+    u8  fase            1, ou 2 abaixo de metade da vida
+    u16 x, u16 y        onde o golpe vai bater (o cliente desenha o aviso na etapa 2)
 clima (sempre vem, 3 bytes, igual para todos):
     u8  clima           0 limpo, 1 chuva, 2 neblina
     u16 segundos até o clima mudar
@@ -117,7 +132,7 @@ Na neblina, a lista de outros barcos e a de bichos só trazem quem está a até 
 | 14 | você tomou um tiro ou um ataque: `espécie` = id de quem atirou (`0x81` navio fantasma, `0xA0` + tipo do boss), `quantidade` = dano, `valor` = vida que sobrou |
 | 15 | não dá para atirar na zona segura |
 | 16 | você afundou alguém: `espécie` = id do alvo |
-| 17 | você afundou: `espécie` = id de quem atirou (`0xFF` se já saiu; `0x80` tubarão, `0x81` navio fantasma, `0xA1` Megalodon, `0xA2` Kraken, `0xA3` Cthulhu), `quantidade` = peixes que ficaram na bag |
+| 17 | você afundou: `espécie` = id de quem atirou (`0xFF` se já saiu; `0x80` tubarão, `0x81` navio fantasma, `0x83` água-viva, `0x85` jacaré, `0x86` orca, `0xA1` Megalodon, `0xA2` Kraken, `0xA3` Cthulhu), `quantidade` = peixes que ficaram na bag |
 | 18 | pegou um saque: `espécie` = tipo (1 bag, 2 coroa), `quantidade` = 1 se era seu |
 | 19 | achou um saque, mas o barco já carrega 4 |
 | 20 | mercenário: `quantidade` = peixes que foram para o porão, `valor` = recompensa pelas coroas, `espécie` = 1 se sobrou peixe na bag (porão cheio) |
@@ -133,9 +148,9 @@ Na neblina, a lista de outros barcos e a de bichos só trazem quem está a até 
 | 30 | desistiu da missão |
 | 31 | mecânico: `espécie` = tipo do item novo, `quantidade` = raridade, `valor` = preço |
 | 32 | mecânico: os dois itens precisam ser do mesmo tipo |
-| 33 | um bicho te mordeu: `espécie` = tipo do bicho, `quantidade` = dano, `valor` = vida que sobrou |
+| 33 | um bicho te mordeu (ou queimou, a água-viva; ou deu o bote, o jacaré): `espécie` = tipo do bicho, `quantidade` = dano, `valor` = vida que sobrou |
 | 34 | seu tiro acertou um bicho: `espécie` = tipo, `quantidade` = dano, `valor` = vida que sobrou nele |
-| 35 | você afundou um bicho: `espécie` = tipo, `valor` = recompensa; no navio fantasma, `quantidade` = seu dano e `valor` = sua parte |
+| 35 | você afundou um bicho: `espécie` = tipo, `valor` = recompensa; no navio fantasma, `quantidade` = seu dano e `valor` = sua parte; no boto, `valor` = a multa paga e `quantidade` = a reputação perdida |
 | 36 | começou um evento do mundo: `espécie` = tipo, `quantidade` = segundos, `valor` = x + y × 65536 |
 | 37 | o evento do mundo acabou: `espécie` = tipo |
 | 38 | apareceu um boss: `espécie` = tipo, `quantidade` = segundos, `valor` = x + y × 65536 |
@@ -149,6 +164,15 @@ Na neblina, a lista de outros barcos e a de bichos só trazem quem está a até 
 | 46 | entregou a encomenda: `espécie` = espécie, `quantidade` = peixes, `valor` = pagamento (o baú vem num evento 6 ou 7 em seguida) |
 | 47 | encomenda: você já entregou neste catálogo |
 | 48 | encomenda: falta peixe: `espécie` = espécie, `quantidade` = quantos ele pede, `valor` = quantos você tem |
+| 49 | favor: seu pedido entrou no quadro. `espécie` = tipo do favor, `valor` = recompensa (já em garantia) |
+| 50 | favor: aceito (`quantidade` 0: alguém aceitou o seu; 1: você aceitou) |
+| 51 | favor: cumprido (`quantidade` 0: o seu; 1: você cumpriu e recebeu `valor`) |
+| 52 | favor: venceu o prazo (a garantia voltou; quem tinha aceitado perdeu 1 de reputação) |
+| 53 | favor: recusado. `espécie` = por quê: 1 já tem um pedido aberto, 2 recompensa fora do seu dinheiro (ou menos de $1), 3 lugar errado, 4 quadro cheio, 5 pedido inválido, 6 não dá para aceitar |
+| 54 | favor: cancelado (`quantidade` 1 = o ajudante desistiu, ou foi você que desistiu) |
+| 55 | favor: a escolta falhou, quem pediu afundou (a garantia voltou) |
+| 56 | desde a v17: um bicho roubou peixe do seu porão: `espécie` = peixe, `quantidade` = 1, `valor` = tipo do bicho (4, barracuda) |
+| 57 | desde a v18: você afundou um pirata: `espécie` = id dele, `valor` = recompensa ($80). Chega logo antes do `EV_KILL` |
 
 ### `S_INVENTORY`
 
@@ -258,6 +282,55 @@ A tabela está em `server/components/game/weapon.c` e, para a mira, em `client/s
 - **Encanto**: até o nível 3, cada nível soma 25% (no mínimo +1) em cada stat positivo do item. Fica no perfil, ao lado do item, e some se o item for jogado fora.
 - **Mecânico** (no cais): junta dois itens do mesmo tipo num só, sorteado de novo pelo gerador. Sai no mínimo com a raridade do melhor dos dois; com raridades iguais, uma acima. O encanto maior fica. Nunca sai comum (dois comuns dão um raro). Preço pela raridade que sai: $80 (raro), $250 (épico), $600 (lendário).
 
+### Pescadores NPC
+
+- São barcos de verdade, com os mesmos ids dos jogadores: 0 a 7 são de gente, 8 a 71 são dos NPCs (`MAX_PLAYERS` 72). Chegam ao cliente pelo `S_PLAYER` com o tipo 1 e aparecem nos "outros barcos" do `S_STATE`, como qualquer um. O cliente desenha o NPC de outra cor, com `~` antes do nome, e mostra a estratégia quando ele está a até 12 células.
+- Cada NPC mora numa "casa": o porto ou uma vila. O servidor de teste põe 6 no porto e 6 em cada vila que está a até 300 células de alguém (`cananeia-host pasta porta npcs_porto npcs_vila` muda). Os de vila nascem no cais dela, um por segundo, e vão embora quando ninguém está a até 500 células da vila nem do barco; o id fica livre e pode voltar com outro NPC, que chega com um `S_PLAYER` novo. O ESP32 não põe nenhum.
+- Pescam, vendem, consertam, batem na costa, tomam mordida e morrem como todo mundo. Não atiram, não recolhem bag nem coroa, não entram no ranking e não fazem nascer cardume nem tubarão em volta deles. Afundado, um NPC deixa a bag com o porão (sem coroa).
+- Cada um escolhe a estratégia da viagem com um bandido multibraço (`brain.c`): perto do porto, caçar cardume, região de estoque cheio ou ir vender na vila que paga mais. A recompensa é o lucro da viagem por minuto. Perto de casa, estoque cheio e vila sorteiam a área de pesca em volta da casa. A estratégia vai no `S_PLAYER` (0 perto de casa, 1 caçar cardume, 2 estoque cheio, 3 vender na vila), reenviado para todos no começo de cada viagem.
+
+### Piratas
+
+- Desde a v18. São barcos de verdade, como os pescadores NPC: usam os ids 8 a 71, chegam pelo `S_PLAYER` com o tipo 2 e aparecem nos "outros barcos" do `S_STATE`. O cliente desenha o pirata em vermelho, com "Pirata" antes do nome, e mostra como ele escolheu a presa quando está a até 12 células.
+- Nascem para quem está a 120 células ou mais do porto e sem outro pirata a até 200 células: o primeiro depois de 5 min de servidor, e depois no máximo um a cada 2 min, até 4 no mar. Nascem a 60 a 100 células desse barco, em água funda ou normal, com um canhão comum, o barco um nível acima do de fábrica (vela, casco e leme 1: 6 células/s e 125 de vida) e 5 a 20 peixes de saque no porão. Os NPCs de vila deixam os últimos 4 ids livres para eles. Vão embora quando não tem gente a até 500 células.
+- Não pescam nem vendem. Rondando, procuram presa a até 40 células: qualquer barco fora da zona segura, de gente ou pescador NPC (o NPC caçado volta para casa). Chegam a umas 8 células, rodeiam a presa e atiram com o canhão. Se afundam a presa, vão até a bag dela e levam os peixes que couberem no porão (30 s para isso). Desistem quando a presa entra na zona segura, foge para mais de 80 células ou depois de 2 min.
+- Com menos de 30% da vida, fogem do barco mais perto e somem quando não tem gente a até 120 células. Afundado, o pirata larga a bag com o porão (o saque e o que pegou), quem afundou ganha $80 (`EV_PIRATE_SUNK`) e ele sai do mar.
+- Um bandido multibraço (`brain.c`), um só para todos os piratas, escolhe como escolher a presa no começo de cada caçada: a mais rica (dinheiro mais o porão pelo preço do porto), a mais fraca (menos vida) ou a mais sozinha (mais longe de outro barco). A recompensa é o que entrou no porão (pelo preço do porto) menos o conserto da avaria que ele levou, e menos $200 se ele afundou. A escolha vai no `S_PLAYER` (0 rico, 1 fraco, 2 sozinho). `server/host/test_pirates` testa tudo isso.
+
+### Quadro de favores (`S_FAVORS`)
+
+Um capitão pede um favor e deixa a recompensa **em garantia**: o dinheiro sai na hora (`C_FAVOR_POST`) e fica guardado no perfil (`escrow`). Ela vai para quem cumprir, ou volta para quem pediu quando o prazo acaba ou quando ele cancela antes de alguém aceitar. Se o servidor reiniciar, os favores somem e a garantia volta.
+
+| Tipo | Onde pede | Prazo | Cumprido quando |
+| --- | --- | --- | --- |
+| 1 entrega | no cais de um balcão | 20 min | o ajudante chega no mesmo balcão com os peixes: vão para o porão de quem pediu (se estiver jogando e couber); o resto é vendido ali e o dinheiro vai para ele |
+| 2 escolta | no cais | minutos + 5 | o ajudante fica a até 30 células de quem pediu pelos minutos combinados, contando só com quem pediu fora do cais. Se quem pediu afundar, falha |
+| 3 socorro | no mar, avariado | 10 min | o ajudante fica parado a até 2 células por 5 s: o barco volta com 50% da vida. Some sozinho se quem pediu consertar, afundar ou sair |
+
+- Cada capitão tem no máximo 1 pedido aberto e 1 favor aceito; o quadro guarda até 16.
+- Reputação (no perfil): +1 para quem cumpre; −1 para quem aceita e deixa o prazo acabar, para quem desiste e para quem cancela depois de alguém aceitar (aí a garantia vai para o ajudante).
+- Pescadores NPC aceitam entregas que ficam 2 min sem ninguém, se já têm os peixes e estão a até 300 células do balcão. Eles recebem só o dinheiro (NPC não tem reputação). Se largarem a viagem, o favor volta para o quadro.
+
+Mandado a cada 2 s e quando algo muda, para cada jogador:
+
+```
+i16 sua reputação
+u8  n
+n × {
+  u8  índice (para C_FAVOR_TAKE / C_FAVOR_CANCEL)
+  u8  tipo, u8 estado (1 aberto, 2 aceito)
+  u8  espécie, u8 quantidade (entrega) ou minutos (escolta)
+  u32 recompensa em centavos
+  u16 segundos até o prazo
+  u16 x, u16 y          entrega: o balcão; escolta: onde pediu; socorro: onde o barco avariado está agora
+  u8  andamento em %    escolta e socorro
+  i16 reputação de quem pediu
+  nome quem pediu
+  u8  quem aceitou: 0 ninguém, 1 gente, 2 pescador NPC
+  nome quem aceitou (vazio se ninguém)
+}
+```
+
 ### Marcas do minimapa (`S_MARKS`)
 
 Cada barco recebe só os cardumes a até 1024 células dele (no máximo 120). Bags e coroas vão sempre. Forte, vilas e pedras da sereia só vão quando estão na tela do barco (até 50 células): o resto do mapa se descobre navegando. Vilas ficam em 1 de cada 3 regiões de Mangue ou Arquipélago, e a sereia em 1 de cada 2 regiões de Recife; o porto o cliente desenha sempre.
@@ -276,7 +349,7 @@ Bosses e outros NPCs entram aqui como tipos novos.
 ### Mercado
 
 - Cada balcão de venda tem o seu mercado: o do porto é o balcão 0 e a vila `v` é o balcão `1 + v`. Vender no porto não mexe direto no preço da vila, e vice-versa.
-- **Procura**: cada balcão paga de 70% a 150% do preço base de cada espécie. Começa em 100%, menos 20% se a espécie sobra no bioma do balcão (a sardinha na Baía, o camarão no Mangue), mais 20% se ela é rara ali, e mais ou menos até 10% pela semente. A cada 10 min a procura anda até 5% para um lado, sem se afastar mais de 15% da inicial.
+- **Procura**: cada balcão paga de 70% a 150% do preço base de cada espécie. Começa em 100%, menos 20% se a espécie sobra no bioma do balcão (a sardinha na Baía, o camarão no Mangue), mais 20% se ela é rara ali, e mais ou menos até 10% pela semente. A cada 10 min a procura se ajusta ao que o balcão recebeu nesses 10 min (v1.3): cada espécie é comparada pela fatia que ela teve nas vendas dali contra a fatia que teve no mar todo. Recebeu o dobro da sua parte ou mais, cai 5%; 25% a mais, cai 2%; metade ou menos, sobe 5%; 25% a menos, sobe 2%. Espécie que ninguém vendeu em lugar nenhum sobe 2% em todos os balcões. Com menos de 20 peixes vendidos ali, ou dentro da faixa, volta 1% para a inicial. Tem ainda ±1% de sorteio, e nunca se afasta mais de 30% da inicial. O servidor de teste pode voltar à deriva por sorteio da v1.2 (até 5% para um lado, no máximo 15% da inicial) com `game_adaptive_market(0)`.
 - **Pressão**: vender 200 peixes de uma espécie num balcão derruba o preço dela ali pela metade (nunca abaixo de 30%). A pressão cai 1% por segundo.
 - **Difusão**: a cada 5 s, cada par de balcões a menos de 512 células (a maior distância entre `|dx|` e `|dy|`) troca 1% da diferença de pressão, menos quanto mais longe. O que sai de um entra no outro, então despejar peixe numa vila derruba um pouco o preço das vilas vizinhas, mas não o do mar todo.
 - O preço da vila para a espécie favorita dela leva mais 25% por cima de tudo isso.
@@ -292,7 +365,12 @@ Bosses e outros NPCs entram aqui como tipos novos.
 
 - **Estoque de peixe**: o mapa é dividido em regiões de 32 × 32 células, cada uma com até 250 peixes. Só as regiões que alguém pescou ficam guardadas (as outras estão cheias). Pescar tira do estoque, e a chance de pescar é multiplicada por `estoque / 250`. O estoque cresce sozinho a cada 5 s (devagar quando está vazio ou cheio, rápido no meio): uma região vazia volta em uns 6 minutos. Cardumes nascem mais onde tem peixe e vão embora quando a região cai abaixo de 20%.
 - **Vilas** (3, entre 60 e 200 células do porto, na costa de outras ilhas, sempre no mesmo lugar para a mesma semente; zona segura de 10 células): o lojista e o reparo funcionam, e a vila paga 25% a mais pela espécie preferida. Estaleiro, mercenário e mecânico só no porto.
-- **Tubarões** (10 no mar, um novo a cada 30 s se faltar): só nadam em água funda ou normal, fora das zonas seguras. Caçam o barco mais perto a até 15 células que tenha menos de 120 de vida, a 7 células/s, e mordem 8 de vida a cada 1,5 s. Vida 0 por mordida é morte. 40 de vida; afundar um vale $15.
+- **Tubarões** (10 no mar, um novo a cada 30 s se faltar): só nadam em água funda ou normal, fora das zonas seguras. Caçam o barco mais perto a até 15 células que tenha menos de 75% da vida (até a v1.3, menos de 120 de vida), a 7 células/s, e mordem 8 de vida a cada 1,5 s. Vida 0 por mordida é morte. 40 de vida; afundar um vale $15.
+- **Botos-cinza** (desde a v15; por barco: 4 na Baía, 6 no Mangue, 3 no Arquipélago, nascem em grupos de 2 ou 3): nadam em qualquer água, até no porto, e não atacam ninguém. Seguem o barco mais perto a até 12 células, a 6 células/s, e ficam a umas 3 células dele. Com um boto a até 6 células, a pesca andando rende 50% a mais, e nenhum tubarão caça o barco. Atirar num boto faz os botos fugirem do atirador e o evitarem por 10 min. Matar um (30 de vida) custa $100 de multa (ou o que tiver) e 2 de reputação.
+- **Águas-vivas** (desde a v15; manchas de 6 a 10 num raio de 4 células, em água funda a 80 células ou mais do porto; por barco: 1 mancha no Arquipélago e no Abismo, 2 no Mar aberto e no Recife): não caçam. A mancha boia 1 célula a cada 3 s para um lado (na tempestade, com o vento) e some depois de 4 a 5 min. Encostado numa (a até 1 célula), o barco anda no máximo 2 células/s e cada uma queima 3 de vida a cada 1 s; vida 0 por queimadura é morte. Não queimam na zona segura. 5 de vida, sem recompensa. Os pescadores NPC desviam delas.
+- **Barracudas** (desde a v17; cardumes de 4 a 6, a 50 células ou mais do porto; por barco: 3 cardumes no Recife, 2 no Arquipélago, 1 no Mar aberto): nadam em qualquer água, fora das zonas seguras, e não tiram vida. Vão atrás do barco mais perto a até 18 células que tenha peixe no porão, a 9 células/s, e, coladas nele, cada uma rouba 1 peixe a cada 2 s (uma espécie sorteada pelo que tem no porão: a que tem mais sai mais). Depois de roubar 5, a barracuda está satisfeita e só passeia. Um cardume leva uns 28 peixes de um barco parado, e uns 6 de quem foge logo. 15 de vida; afundar uma vale $5.
+- **Jacarés** (desde a v17; por barco: 4 no Mangue, nascem no raso): só nadam no raso e na água normal, fora das zonas seguras. Esperam parados; barco a até 3 células leva o bote: o jacaré corre a 12 células/s por até 2 s e morde 15 de vida uma vez. Depois descansa 8 s e volta a 2 células/s para o lugar onde esperava. Água funda é refúgio. 60 de vida; afundar um vale $25.
+- **Orcas** (desde a v17; em água funda a 80 células ou mais do porto; por barco: 2 no Abismo, 1 no Mar aberto): só nadam em água funda ou normal. Caçam primeiro o tubarão mais perto a até 20 células (25 por mordida: 2 mordidas afundam um) e, sem tubarão, o barco ferido mais perto (com menos de 60% da vida), a 8 células/s, mordendo 12 a cada 2 s. Quem atira numa orca vira o alvo dela, com qualquer vida. Com menos de 40% da vida, ela foge do barco mais perto e não ataca mais. 120 de vida; afundar uma vale $60.
 - **Eventos**: um por vez, o primeiro de 2 a 4 min depois de o servidor ligar e depois um a cada 4 a 8 min, sempre a 40 células ou mais do porto e nunca dentro de zona segura.
   - **Tempestade** (2 min, raio 25): anda 1 célula a cada 2 s com o vento; empurra o barco 1 célula por segundo e tira 1 de vida a cada 2 s (só avaria, não afunda); a pesca dentro dela vale o dobro.
   - **Maré de lulas** (1 min 30 s, raio 20, em água funda): 6 cardumes de lula-gigante e o estoque da região cheio.
@@ -305,11 +383,41 @@ Bosses e outros NPCs entram aqui como tipos novos.
 - **Vida compartilhada**: base + um tanto por jogador online na hora em que aparece. O tiro acerta a até `raio` células do centro.
 - **Prêmio**: o dinheiro é dividido pelo dano de cada um; a arma única vai para quem mais bateu (com a bolsa cheia, passa para o seguinte); quem deu pelo menos 10% do dano ganha um baú.
 
-| Boss | Vida | Raio | Prêmio | Arma única | Ataque |
+| Boss | Vida | Raio | Prêmio | Arma única | Como anda |
 | --- | --- | --- | --- | --- | --- |
-| Megalodon | 600 + 300 por jogador | 2 | $1500 | Dente | só em água funda; nada a 5 células/s atrás do barco mais perto (até 25); a 12 células dá uma investida de 2 s a 12 células/s e morde 25; descansa 4 s |
-| Kraken | 900 + 450 por jogador | 3 | $2500 | Tentáculo | parado; a cada 3 s agarra os 3 barcos mais perto (até 12 células): 12 de dano, puxa 2 células e prende por 2 s |
-| Cthulhu | 1500 + 600 por jogador | 4 | $5000 | Cajado | qualquer água, 2 células/s; a cada 5 s um anel de 8 tiros (12 de dano, alcance 16); a até 15 células o leme fica invertido |
+| Megalodon | 600 + 300 por jogador | 2 | $1500 | Dente | só em água funda, 5 células/s atrás do barco mais perto (até 25) |
+| Kraken | 900 + 450 por jogador | 3 | $2500 | Tentáculo | só em água funda; parado (só o dash o tira do lugar) |
+| Cthulhu | 1500 + 600 por jogador | 4 | $5000 | Cajado | qualquer água, 2 células/s; a até 15 células dele o leme fica invertido |
+
+**Golpes (v1.3).** Cada golpe passa por quatro etapas: chegar perto (só a investida; no máximo 4 s), **avisar** (o cliente desenha onde vai bater: dá para sair), bater e descansar. Abaixo de metade da vida o boss entra na **fase 2**: descansa 30% menos e ganha o último golpe da lista. Nunca usa o mesmo golpe 3 vezes seguidas.
+
+| Boss | Golpe | Aviso | O que faz | Descanso |
+| --- | --- | --- | --- | --- |
+| Megalodon | Investida | 0,5 s, linha até o barco | chega a 12 células, corre a 12 células/s até o ponto avisado e morde 25 quem estiver colado | 3 s |
+| Megalodon | Mergulho | 2 s, círculo que segue o barco e trava no último 0,8 s | some (tiro passa por cima) e sai no círculo: 30 em quem estiver a até 2 células | 4 s |
+| Megalodon | Frenesi (fase 2) | 0,5 s | 6 s nadando a 8 células/s, mordendo 12 a cada 1,5 s | 4 s |
+| Kraken | Tentáculos | 0,8 s, borda de 12 células | agarra os 3 barcos mais perto (até 12): 12 de dano, puxa 2 células, prende 2 s | 2,5 s |
+| Kraken | Dash | 0,8 s, linha de 10 células | dispara em linha reta (2 células por tick): 20 em cada barco no caminho | 3,5 s |
+| Kraken | Tinta | 0,6 s | 12 jatos em volta, a cada 30°: 10 de dano, alcance 14 | 3 s |
+| Kraken | Redemoinho (fase 2) | 0,6 s, borda de 18 células | 4 s puxando 1 célula por segundo quem está a até 18 células (3 de dano a cada puxão) | 5 s |
+| Cthulhu | Anel | 0,5 s | 8 tiros (12 de dano, alcance 16); cada anel gira 22,5° em relação ao anterior | 4,5 s |
+| Cthulhu | Chamado do abismo | 1 s | 2 tubarões perto do barco que ele persegue | 6 s |
+| Cthulhu | Olhar (fase 2) | 1 s, linha de 20 células | 35 em quem estiver a até 1 célula da linha | 4,5 s |
+
+**Bosses adaptativos.** Quem escolhe o golpe é um bandido ε-guloso (`brain.c`, o mesmo dos pescadores NPC), um por tipo de boss, que lembra de uma aparição para outra (até o servidor reiniciar). A nota de um golpe é 10 × o dano que ele deu (inclusive os tiros e os tubarões chamados) menos o dano que o boss levou do começo do golpe até o fim do descanso. `server/host/test_boss` mostra o que cada boss aprende contra robôs que lutam de longe e de perto.
+
+### Movimento contínuo
+
+Desde a v16 o barco não pula de célula em célula: a posição é guardada em 1/256 de célula e a proa é um ângulo (65536 = uma volta). As contas são todas com inteiros (uma tabela de seno de 65 valores), então a mesma semente dá exatamente o mesmo caminho.
+
+- **Por tick** (10/s): o leme gira a proa, o acelerador muda a velocidade, e o barco anda `velocidade / 10` células na direção da proa, em passos de no máximo meia célula.
+- **Leme**: com o leme todo, a proa gira 45° em 5, 4, 3, 2 ou 1 tick, conforme o nível do leme do barco. Parado, a proa vira na hora.
+- **Acelerador**: todo para a frente sobe 1 célula/s a cada tick, até a velocidade máxima do barco. Solto, o barco perde 0,5 célula/s por tick; freando todo, 1 célula/s por tick (para na metade do tempo).
+- **Pelas setas** (`C_INPUT`): o servidor vira a proa para a direção pedida (sempre pelo lado mais curto, no máximo o que o leme deixa por tick) e acelera; sem seta, solta o acelerador. Na diagonal o barco anda o mesmo que reto (antes era √2 mais rápido).
+- **Colisão**: a terra continua sendo pela célula. Se a próxima célula é terra, o barco tenta andar só no x ou só no y (desliza ao longo da costa, sem dano). Se não dá nenhum dos dois, bateu de frente: para e leva o dano de batida.
+- **Pesca andando**: uma chance a cada célula de distância percorrida, igual a antes.
+- Tempestade, reboque, morte e o puxão dos bosses continuam mexendo na célula; o barco vai para o meio dela.
+- O cliente desenha o barco entre as células e a câmera desliza com ele; os bichos e os tiros continuam por célula.
 
 ### Clima
 
