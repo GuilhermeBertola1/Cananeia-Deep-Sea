@@ -42,7 +42,7 @@ O mar é enorme e muda com a distância do porto: a Baía em volta dele, depois 
 
 O mar está vivo. Cada região tem uma quantidade de peixe: pesque demais no mesmo lugar e ela esvazia (o painel mostra quanto sobrou), depois se recupera sozinha. Em outras ilhas há vilas de pescadores (`V`) que compram peixe, pagam mais pela espécie preferida e consertam o barco. Tubarões (`^`) rondam o mar fundo atrás de barcos fracos. De tempos em tempos acontece um evento para todos: uma tempestade que empurra o barco mas dobra a pesca, uma maré de lulas, ou um navio fantasma que atira em quem chegar perto e divide o tesouro entre quem ajudou a afundá-lo.
 
-Cada bioma tem os seus bichos. Na Baía e no Mangue, botos-cinza (`n`) nadam junto do barco e ajudam a pescar, mas fogem de quem atira neles, e matar um dá multa. No raso do Mangue, o jacaré (`=`) espera parado e dá o bote em quem passa perto. No Recife, cardumes de barracuda (`-`) cercam o barco que tem peixe e roubam do porão. No mar aberto, manchas de água-viva (`*`) boiam com a corrente, queimam e deixam o barco lento. No Abismo, a orca (`M`) caça tubarão e também barco, mas foge quando está ferida. Longe do porto aparecem piratas (barcos vermelhos): eles escolhem a presa (a mais rica, a mais fraca ou a mais sozinha), afundam, levam a sua bag se você não voltar a tempo e aprendem com cada caçada qual escolha rende mais. Afundar um pirata paga recompensa e deixa o saque dele boiando. Pescadores NPC também saem do porto e das vilas, e cada um aprende onde pescar e onde vender.
+Cada bioma tem os seus bichos. Na Baía e no Mangue, botos-cinza (`n`) nadam junto do barco e ajudam a pescar, mas fogem de quem atira neles, e matar um dá multa. No raso do Mangue, o jacaré (`=`) espera parado e dá o bote em quem passa perto. No Recife (e menos no Arquipélago e no mar aberto), cardumes de barracuda (`-`) cercam o barco que tem peixe e roubam do porão: fuja logo, que elas desistem. No mar aberto, manchas de água-viva (`*`) boiam com a corrente, queimam e deixam o barco lento. No Abismo, a orca (`M`) caça tubarão e também barco ferido, mas foge quando ela é que está ferida. Longe do porto aparecem piratas (barcos vermelhos): eles escolhem a presa (a mais rica, a mais fraca ou a mais sozinha), afundam, levam a sua bag se você não voltar a tempo e aprendem com cada caçada qual escolha rende mais. Afundar um pirata paga recompensa e deixa o saque dele boiando. Pescadores NPC também saem do porto e das vilas, e cada um aprende onde pescar e onde vender.
 
 E às vezes sobe um boss, anunciado para todos, com uma vida só para o servidor inteiro: o Megalodon, que dá investidas no mar fundo; o Kraken, que agarra e puxa quem chega perto; ou o Cthulhu, que atira em volta e enlouquece o leme de quem se aproxima. O dinheiro é dividido pelo dano, e quem mais bateu leva a arma única do boss: o Dente que conserta o barco, o Tentáculo que prende o alvo ou o Cajado que atira em leque.
 
@@ -103,7 +103,16 @@ server\host\bots.exe 127.0.0.1 8080 8 5
 server\host\bots.exe 192.168.4.1 80 8 60
 ```
 
-O primeiro testa o servidor do PC com 8 robôs por 5 minutos; o segundo, o ESP32 por 1 hora (é o padrão, então `bots.exe` sozinho faz o mesmo). A cada minuto ele mostra quantos estão jogando, as quedas, o robô mais longe do porto e o `/status` do servidor (com `chunks`, quantos pedaços do mapa estão na memória), e no fim diz `PASSOU` ou `NÃO PASSOU`.
+O primeiro testa o servidor do PC com 8 robôs por 5 minutos; o segundo, o ESP32 por 1 hora (é o padrão, então `bots.exe` sozinho faz o mesmo). A cada minuto ele mostra quantos estão jogando, as quedas, o robô mais longe do porto e o `/status` do servidor (com `chunks`, quantos pedaços do mapa estão na memória), e no fim diz `PASSOU` ou `NÃO PASSOU`, e quem afundou os robôs (piratas, bichos, bosses ou gente).
+
+Para estudar a economia e os agentes sem abrir o jogo, o `sim` roda o servidor sem rede, com capitães de teste, e uma hora de jogo passa em uns 5 segundos:
+
+```
+server\host\sim.exe 8 60 1337 sim.csv
+server\host\sim.exe 8 120 1337 longe.csv 8 6 0 1 250
+```
+
+O primeiro roda 8 capitães por 60 minutos com a semente 1337 e grava uma linha por minuto no `sim.csv` (dinheiro, preços, o que os pescadores NPC e os piratas estão fazendo). O segundo põe os capitães para pescar a até 250 células do porto, onde aparecem os piratas, a orca, o jacaré e a barracuda, e no fim mostra quem afundou eles. Com a mesma semente, o resultado é sempre o mesmo. No Linux, os mesmos programas ficam em `server/host/` sem o `.exe`.
 
 A saúde do servidor fica em http://192.168.4.1/status (ou http://localhost:8080/status no PC): tempo ligado, jogadores, memória livre (`heap_free`) e a menor até agora (`heap_min`), tick médio e mais lento, ticks atrasados e envios que falharam. No ESP32 a mesma linha sai no monitor serial a cada minuto.
 
